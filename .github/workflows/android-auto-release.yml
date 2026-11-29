@@ -10,9 +10,12 @@ name: Android Auto-Release
 # so a fork stays inert. Set it to 'false' to pause.
 
 on:
-  # Sunday morning, after Saturday's Dependabot PRs have had time to merge.
+  # Sunday morning, after Saturday's Dependabot PRs have had time to merge. Off the
+  # hour on purpose: GitHub delays, and under load drops, scheduled runs at the top of
+  # the hour, and the first Sunday's 06:00 run never started. A dropped run is
+  # silent; dispatch by hand if a week's release is missing.
   schedule:
-    - cron: "0 6 * * 0"
+    - cron: "37 5 * * 0"
   workflow_dispatch:
 
 permissions:
@@ -77,6 +80,11 @@ jobs:
     with:
       version: ${{ needs.plan.outputs.version }}
       ref: ${{ needs.plan.outputs.sha }}
+    # Without this, the called workflow's `environment: play` job sees every Play
+    # secret as empty (the first weekly release failed exactly so). The secrets live
+    # only in the `play` environment, and the repository has no secrets of its own to
+    # leak, so inheriting hands the callee nothing the environment doesn't.
+    secrets: inherit # zizmor: ignore[secrets-inherit]
 
   # Step 3.22: nobody is watching a scheduled run, so a failure opens an issue (or
   # comments on the open one). "No Android changes" is a success and opens nothing.

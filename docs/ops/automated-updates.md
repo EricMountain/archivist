@@ -340,6 +340,20 @@ Run `make deploy-dev` and `make deploy` from a clean, up-to-date `main`. They ap
 Terraform, deploy the code and move the markers, so there's nothing left for that run
 to do. The next merge deploys normally.
 
+### No release this Sunday
+
+The weekly run is scheduled for 05:37 UTC. GitHub can delay a scheduled run, or skip it
+silently when load is high, and a skipped run opens no failure issue. If there's no new
+`android-v*` tag by mid-morning and no run under Actions → Android Auto-Release, start
+it by hand:
+
+```sh
+gh workflow run android-auto-release.yml --ref main
+```
+
+It does exactly what the scheduled run would have done, including doing nothing if
+`android/` hasn't changed.
+
 ### "Already runs …, which includes …"; or the live commit is behind `main`
 
 Several merges at once (a Saturday Dependabot batch) queue several deploys. Each
