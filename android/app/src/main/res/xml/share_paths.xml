@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The only directory the share FileProvider serves: plaintext batches prepared by
+     ShareRepository under cacheDir/share/ (android.md "Sharing originals"). Nothing else
+     in cacheDir, and nothing in filesDir or noBackupFilesDir, is reachable through it. -->
+<paths>
+    <cache-path name="share" path="share/" />
+</paths>

@@ -54,6 +54,10 @@ private val GPS_TAGS =
 private val EXIF_STRIPPABLE_MIMES = setOf("image/jpeg", "image/png", "image/webp", "image/heic", "image/heif")
 private val VIDEO_STRIPPABLE_MIMES = setOf("video/mp4", "video/quicktime")
 
+/** Every MIME [LocationStripper] can strip; sharing asks this to decide which files
+ * "Remove location" can honour (android.md "Sharing originals"). */
+val LOCATION_STRIPPABLE_MIMES: Set<String> = EXIF_STRIPPABLE_MIMES + VIDEO_STRIPPABLE_MIMES
+
 /**
  * Plan step 2.18 — see "Stripping location on upload" in design.md. Given the
  * [MediaStoreSource] URI a file would otherwise be read from and its mime, produces a
@@ -67,7 +71,7 @@ class LocationStripper
     constructor(
         @ApplicationContext private val context: Context,
         private val mediaStoreSource: MediaStoreSource,
-    ) {
+    ) : fr.enry.archivist.share.InPlaceLocationStripper {
         suspend fun strip(
             contentUri: String,
             mime: String,
@@ -80,12 +84,27 @@ class LocationStripper
                 }
             }
 
-        private fun stripExif(contentUri: String): File {
-            val copy = copyToCache(contentUri, "strip-exif-")
-            val exif = ExifInterface(copy.path)
+        /** Strips [file] itself, which must be the app's own copy (a share batch's
+         * decrypted file), never a MediaStore original. False when [mime] has no
+         * stripper, leaving the file untouched. */
+        override suspend fun stripInPlace(
+            file: File,
+            mime: String,
+        ): Boolean =
+            withContext(Dispatchers.IO) {
+                when (mime.lowercase()) {
+                    in EXIF_STRIPPABLE_MIMES -> stripExifFile(file).let { true }
+                    in VIDEO_STRIPPABLE_MIMES -> Mp4BoxEditor.stripLocation(file).let { true }
+                    else -> false
+                }
+            }
+
+        private fun stripExif(contentUri: String): File = copyToCache(contentUri, "strip-exif-").also(::stripExifFile)
+
+        private fun stripExifFile(file: File) {
+            val exif = ExifInterface(file.path)
             for (tag in GPS_TAGS) exif.setAttribute(tag, null)
             exif.saveAttributes()
-            return copy
         }
 
         private fun stripVideo(contentUri: String): File {

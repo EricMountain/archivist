@@ -35,6 +35,10 @@ import javax.inject.Singleton
 @Retention(AnnotationRetention.BINARY)
 annotation class SyncSettingsDataStore
 
+@Qualifier
+@Retention(AnnotationRetention.BINARY)
+annotation class ShareSettingsDataStore
+
 @Module
 @InstallIn(SingletonComponent::class)
 object LocalStorageModule {
@@ -55,6 +59,16 @@ object LocalStorageModule {
     ): DataStore<Preferences> =
         PreferenceDataStoreFactory.create(
             produceFile = { context.preferencesDataStoreFile("sync_settings") },
+        )
+
+    @Provides
+    @Singleton
+    @ShareSettingsDataStore
+    fun provideShareSettingsDataStore(
+        @ApplicationContext context: Context,
+    ): DataStore<Preferences> =
+        PreferenceDataStoreFactory.create(
+            produceFile = { context.preferencesDataStoreFile("share_settings") },
         )
 
     /** Backs [TokenStore] — encrypted at rest via a hardware-backed (where available)

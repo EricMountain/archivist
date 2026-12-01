@@ -105,6 +105,14 @@ wrong: the data does leave the device.
 Say so in the privacy policy and the store listing instead, where there's room for it.
 "Encrypted in transit" is the closest the form gets, and it's answered yes.
 
+### Sharing photos to another app — not "shared" on the form
+
+The app can pass original photos (location removed by default) to another app the user
+picks from Android's share menu. Play's definition of sharing excludes a transfer the
+user initiates and reasonably expects, which this is: nothing goes to the author or to a
+third party except where the user sends it. Nothing on the form changes; the privacy
+policy says it in plain words ("Sharing photos with another app").
+
 ### Crash logs and diagnostics — currently no
 
 There is no crash reporter or analytics SDK today. Adding one is allowed and normal;

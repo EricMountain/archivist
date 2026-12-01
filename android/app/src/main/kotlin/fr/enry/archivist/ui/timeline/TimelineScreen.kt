@@ -10,11 +10,14 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.isImeVisible
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.width
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import fr.enry.archivist.share.ShareRequest
 import fr.enry.archivist.ui.search.OverlayEffect
 import fr.enry.archivist.ui.search.OverlayEvent
 import fr.enry.archivist.ui.search.OverlayMode
@@ -52,6 +55,7 @@ import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
@@ -117,6 +121,9 @@ import fr.enry.archivist.ui.preview.GRID_PREVIEW_SETTLE_MS
 import fr.enry.archivist.ui.preview.VideoPreview
 import fr.enry.archivist.ui.preview.previewRef
 import fr.enry.archivist.ui.preview.selectPlayingIndices
+import fr.enry.archivist.ui.share.ShareSheet
+import fr.enry.archivist.ui.share.ShareUiState
+import fr.enry.archivist.ui.share.ShareViewModel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.first
@@ -526,6 +533,19 @@ fun TimelineScreen(
         // With the keyboard open, the IME takes Back itself (it closes the keyboard).
         BackHandler(enabled = overlayHandlesBack(overlayMode, filterActive)) { dispatch(OverlayEvent.Back(imeVisible)) }
 
+        // Sharing originals (android.md): long-press selects, and while anything is
+        // selected a tap toggles instead of opening the photo. Registered after the
+        // overlay's handler so Back clears the selection first.
+        val photoSelection by viewModel.photoSelection.collectAsStateWithLifecycle()
+        val shareViewModel: ShareViewModel = hiltViewModel()
+        val shareState by shareViewModel.state.collectAsStateWithLifecycle()
+        // The chooser has the files: the selection has done its job.
+        LaunchedEffect(shareState is ShareUiState.Launch) {
+            if (shareState is ShareUiState.Launch) viewModel.clearSelection()
+        }
+        BackHandler(enabled = photoSelection.active) { viewModel.clearSelection() }
+        val selectionHooks = GridSelectionHooks(photoSelection, viewModel::sweepSelected)
+
         // The chip hides while the grid moves, while the rail is held, and while the date
         // bubbles linger after either (F9): one shared state, so the two cross-fade.
         val shownGrid = if (filterActive) filteredGridState else gridState
@@ -585,12 +605,17 @@ fun TimelineScreen(
                     contentPadding = contentPadding,
                     bubblesVisible = scrollActive,
                     onPhotoClick = {
-                        detailSource = DetailSwipeSource.Timeline
-                        selectedPhoto = it
+                        if (photoSelection.active) {
+                            viewModel.toggleSelected(it.photoId)
+                        } else {
+                            detailSource = DetailSwipeSource.Timeline
+                            selectedPhoto = it
+                        }
                     },
                     onScrub = viewModel::onScrubTo,
                     onCommit = viewModel::onJumpCommitted,
                     onHeldChange = { railHeld = it },
+                    selectionHooks = selectionHooks,
                     modifier = Modifier.fillMaxSize(),
                 )
             } else {
@@ -605,14 +630,19 @@ fun TimelineScreen(
                     topInset = topInset,
                     bubblesVisible = scrollActive,
                     onPhotoClick = {
-                        detailSource = DetailSwipeSource.Filter(filter.streams)
-                        selectedPhoto = it
+                        if (photoSelection.active) {
+                            viewModel.toggleSelected(it.photoId)
+                        } else {
+                            detailSource = DetailSwipeSource.Filter(filter.streams)
+                            selectedPhoto = it
+                        }
                     },
                     onScrub = viewModel::onScrubTo,
                     onCommit = viewModel::onJumpCommitted,
                     onHeldChange = { railHeld = it },
                     onHoldBeyond = viewModel::loadOlderFiltered,
                     onClearFilter = { dispatch(OverlayEvent.ChipClear) },
+                    selectionHooks = selectionHooks,
                     modifier = Modifier.fillMaxSize(),
                 )
             }
@@ -621,7 +651,7 @@ fun TimelineScreen(
             var chipFilter by remember { mutableStateOf<PlaceFilter?>(null) }
             if (filter != null) chipFilter = filter
             AnimatedVisibility(
-                visible = filter != null && chipVisible(filterActive, overlayMode, scrollActive, railHeld),
+                visible = filter != null && !photoSelection.active && chipVisible(filterActive, overlayMode, scrollActive, railHeld),
                 enter = fadeIn(tween(150)),
                 exit = fadeOut(tween(300)),
                 modifier = Modifier.align(Alignment.TopStart),
@@ -658,8 +688,22 @@ fun TimelineScreen(
                 )
             }
 
+            if (photoSelection.active) {
+                SelectionBar(
+                    selection = photoSelection,
+                    onClear = viewModel::clearSelection,
+                    onShare = { shareViewModel.start(photoSelection.ids.map { ShareRequest(it) }) },
+                    modifier =
+                        Modifier
+                            .align(Alignment.TopStart)
+                            .offset { IntOffset(cardOffset.side, cardOffset.top) }
+                            .width(maxWidth - with(density) { (cardOffset.side * 2).toDp() }),
+                )
+            }
+            ShareSheet(shareViewModel)
+
             val aboveKeyboard = maxHeight - WindowInsets.ime.asPaddingValues().calculateBottomPadding()
-            MenuPanel(
+            if (!photoSelection.active) MenuPanel(
                 mode = overlayMode,
                 query = selection.query,
                 availableWidth = maxWidth - with(density) { (cardOffset.side * 2).toDp() },
@@ -847,6 +891,7 @@ private fun TimelineGrid(
     onScrub: suspend (LocalDate?) -> Unit,
     onCommit: (RailPosition) -> Unit,
     onHeldChange: (Boolean) -> Unit,
+    selectionHooks: GridSelectionHooks,
     modifier: Modifier = Modifier,
 ) {
     when (contentState) {
@@ -893,6 +938,7 @@ private fun TimelineGrid(
                 onHeldChange = onHeldChange,
                 onHoldBeyond = null,
                 onRetryAppend = null,
+                selectionHooks = selectionHooks,
                 modifier = modifier,
             )
     }
@@ -954,6 +1000,7 @@ private fun FilteredTimeline(
     onHeldChange: (Boolean) -> Unit,
     onHoldBeyond: suspend () -> Boolean,
     onClearFilter: () -> Unit,
+    selectionHooks: GridSelectionHooks,
     modifier: Modifier = Modifier,
 ) {
     // Below the top band (chip and `⋮`), so a message never sits under them.
@@ -992,6 +1039,7 @@ private fun FilteredTimeline(
                 onHeldChange = onHeldChange,
                 onHoldBeyond = onHoldBeyond,
                 onRetryAppend = if (appendFailed) items::retry else null,
+                selectionHooks = selectionHooks,
                 modifier = modifier,
             )
         }
@@ -1038,6 +1086,7 @@ private fun GridWithRail(
     onHeldChange: (Boolean) -> Unit,
     onHoldBeyond: (suspend () -> Boolean)?,
     onRetryAppend: (() -> Unit)?,
+    selectionHooks: GridSelectionHooks,
     modifier: Modifier = Modifier,
 ) {
     Box(modifier.fillMaxSize().leaveSystemBarSwipesToTheSystem()) {
@@ -1069,7 +1118,7 @@ private fun GridWithRail(
             onHoldBeyond = onHoldBeyond,
         ) {
             Box(Modifier.fillMaxSize()) {
-                TimelinePhotoGrid(items, host, gridState, columns, lead, onPhotoClick, onRetryAppend, Modifier.fillMaxSize())
+                TimelinePhotoGrid(items, host, gridState, columns, lead, onPhotoClick, onRetryAppend, selectionHooks, Modifier.fillMaxSize())
                 // Above the grid, below the rail (which the scrollbar draws after
                 // this slot).
                 DateBubbleOverlay(items, gridState, topInset, bubblesVisible, Modifier.fillMaxSize())
@@ -1088,8 +1137,17 @@ private fun TimelinePhotoGrid(
     onPhotoClick: (PhotoEntity) -> Unit,
     // Non-null when loading the next page failed: a Retry cell at the end of the grid.
     onRetryAppend: (() -> Unit)?,
+    selectionHooks: GridSelectionHooks,
     modifier: Modifier = Modifier,
 ) {
+    val selecting = selectionHooks.selection.active
+    val gestures =
+        rememberGridSelectionGestures(
+            gridState,
+            photoIdAt = { i -> if (i in 0 until items.itemCount) items.peek(i)?.photoId else null },
+            hooks = selectionHooks,
+        )
+
     // Which cells currently play their video preview (design.md, "Video preview clip").
     // Nothing plays while the grid is moving; once it has been still for
     // GRID_PREVIEW_SETTLE_MS, the first few visible cells that have a preview start, and
@@ -1126,7 +1184,8 @@ private fun TimelinePhotoGrid(
         // No top padding for the cutout: it would show as a blank band above row 0 at
         // scroll offset 0 (app start, and wherever a rail jump lands). The grid runs
         // under the cutout; the bubbles and menu clear it via [topInset] instead.
-        modifier = modifier,
+        userScrollEnabled = gestures.userScrollEnabled,
+        modifier = modifier.then(gestures.modifier),
     ) {
         items(
             count = items.itemCount,
@@ -1143,8 +1202,10 @@ private fun TimelinePhotoGrid(
                     PhotoCell(
                         photo,
                         host,
-                        playPreview = photo.photoId in playingIds,
-                        onClick = { onPhotoClick(photo) },
+                        // Nothing plays while selecting: the badges are the point then.
+                        playPreview = !selecting && photo.photoId in playingIds,
+                        onClick = { gestures.click { onPhotoClick(photo) } },
+                        selected = if (selecting) photo.photoId in selectionHooks.selection.ids else null,
                     )
                 } else {
                     PlaceholderCell()
@@ -1169,6 +1230,9 @@ private fun TimelinePhotoGrid(
     }
 }
 
+/** How far a selected cell's image shrinks inside its square. */
+private val SELECTED_CELL_INSET = 10.dp
+
 /** Prefers [GRID_THUMB_SIZE]; falls back to the smallest available rung for an asset
  * that's missing it — e.g. a plain-attach rendition, which (per plan step 1.9's own
  * known gap) never gets thumbnails uploaded at all, leaving [PhotoEntity.thumbs] empty. */
@@ -1178,6 +1242,8 @@ internal fun PhotoCell(
     host: String?,
     playPreview: Boolean,
     onClick: () -> Unit,
+    // Null outside selection mode; else whether this photo is selected (badge, shrink).
+    selected: Boolean? = null,
 ) {
     val chosen =
         photo.thumbs[GRID_THUMB_SIZE]?.let { GRID_THUMB_SIZE to it }
@@ -1187,13 +1253,19 @@ internal fun PhotoCell(
         // thumbnails existed) must remain reachable, since the detail screen is where
         // "Repair thumbnails" lives. Only the paging placeholder for a not-yet-loaded
         // item stays inert.
-        PlaceholderCell(onClick = onClick)
+        Box {
+            PlaceholderCell(onClick = onClick)
+            if (selected != null) SelectionBadge(selected)
+        }
         return
     }
     val (longestEdge, entry) = chosen
     // The tap handler is on the container, not the image, so it still fires when a
     // preview is playing over the still.
     Box(Modifier.fillMaxWidth().aspectRatio(1f).clickable(onClick = onClick)) {
+        // A selected cell shrinks a little inside its square, so the grid shows the
+        // selection even where the badge is small.
+        val inset = if (selected == true) Modifier.padding(SELECTED_CELL_INSET) else Modifier
         AsyncImage(
             model =
                 EncryptedThumbRef(
@@ -1205,11 +1277,12 @@ internal fun PhotoCell(
                 ),
             contentDescription = null,
             contentScale = ContentScale.Crop,
-            modifier = Modifier.matchParentSize(),
+            modifier = Modifier.matchParentSize().then(inset),
         )
         if (playPreview) {
             photo.previewRef(host)?.let { ref -> VideoPreview(ref, Modifier.matchParentSize(), cover = true) }
         }
+        if (selected != null) SelectionBadge(selected)
     }
 }
 

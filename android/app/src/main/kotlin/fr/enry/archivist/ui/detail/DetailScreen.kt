@@ -64,12 +64,15 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
 import fr.enry.archivist.crypto.EncryptedThumbRef
+import fr.enry.archivist.share.ShareRequest
 import fr.enry.archivist.ui.preview.VideoPreview
 import fr.enry.archivist.ui.preview.previewRef
 import fr.enry.archivist.data.local.db.PhotoEntity
 import fr.enry.archivist.data.repo.PhotoDetail
 import fr.enry.archivist.data.repo.RenditionSummary
 import fr.enry.archivist.data.repo.RotateDirection
+import fr.enry.archivist.ui.share.ShareSheet
+import fr.enry.archivist.ui.share.ShareViewModel
 import java.io.ByteArrayInputStream
 import java.time.Instant
 import java.time.ZoneOffset
@@ -102,6 +105,7 @@ fun DetailScreen(
     modifier: Modifier = Modifier,
     swipeSource: DetailSwipeSource = DetailSwipeSource.Timeline,
     viewModel: DetailViewModel = hiltViewModel(),
+    shareViewModel: ShareViewModel = hiltViewModel(),
 ) {
     // The system back gesture/button has nothing else to consume here (see
     // MainActivity's own doc: no nav library, no back stack) -- without this it falls
@@ -303,6 +307,16 @@ fun DetailScreen(
                             )
                         }
                     } else {
+                        // Sharing originals (android.md): this photo's primary rendition.
+                        // Needs only the id; the share dialog fetches the detail itself.
+                        DropdownMenuItem(
+                            text = { Text("Share") },
+                            enabled = currentPhoto != null,
+                            onClick = {
+                                showMenu = false
+                                currentPhoto?.let { shareViewModel.start(listOf(ShareRequest(it.photoId))) }
+                            },
+                        )
                         DropdownMenuItem(
                             text = { Text("Repair thumbnails") },
                             // Needs the full detail (renditions/encDek), not just the grid's
@@ -469,6 +483,7 @@ fun DetailScreen(
                         state = details[photo.photoId],
                         photo = photo,
                         onViewOriginal = { rendition, encDek -> viewModel.viewOriginal(photo.photoId, encDek, rendition) },
+                        onShareRendition = { rendition -> shareViewModel.start(listOf(ShareRequest(photo.photoId, rendition.renditionId))) },
                         originals = originals,
                         modifier = Modifier.width(SummaryPanelSize).fillMaxHeight(),
                     )
@@ -488,12 +503,15 @@ fun DetailScreen(
                     state = details[photo.photoId],
                     photo = photo,
                     onViewOriginal = { rendition, encDek -> viewModel.viewOriginal(photo.photoId, encDek, rendition) },
+                    onShareRendition = { rendition -> shareViewModel.start(listOf(ShareRequest(photo.photoId, rendition.renditionId))) },
                     originals = originals,
                     modifier = Modifier.fillMaxWidth().height(SummaryPanelSize),
                 )
             }
         }
     }
+
+    ShareSheet(shareViewModel)
 
     val activeOriginal = currentDetail?.renditions?.firstNotNullOfOrNull { r -> originals[r.renditionId] }
     if (activeOriginal != null) {
@@ -646,6 +664,7 @@ private fun MetadataPanel(
     state: PhotoDetailUiState?,
     photo: PhotoEntity,
     onViewOriginal: (RenditionSummary, String) -> Unit,
+    onShareRendition: (RenditionSummary) -> Unit,
     originals: Map<String, OriginalUiState>,
     modifier: Modifier = Modifier,
 ) {
@@ -690,10 +709,14 @@ private fun MetadataPanel(
                     detail.renditions.forEach { rendition ->
                         Text(rendition.fileName(), style = MaterialTheme.typography.bodySmall)
                         val busy = originals[rendition.renditionId] is OriginalUiState.Loading
-                        TextButton(
-                            onClick = { onViewOriginal(rendition, detail.encDek) },
-                            enabled = !busy,
-                        ) { Text(if (busy) "Loading original…" else "View original (${rendition.label()})") }
+                        Row {
+                            TextButton(
+                                onClick = { onViewOriginal(rendition, detail.encDek) },
+                                enabled = !busy,
+                            ) { Text(if (busy) "Loading original…" else "View original (${rendition.label()})") }
+                            // This exact rendition: how a RAW, or a Live Photo's MOV, is shared.
+                            TextButton(onClick = { onShareRendition(rendition) }) { Text("Share") }
+                        }
                     }
                 }
             }
