@@ -70,6 +70,17 @@ not this one. Archivist does not send them anywhere itself: this happens only wh
 tap, and if no maps app is installed the app copies the coordinates instead of opening a
 website.
 
+## Sharing photos with another app
+
+You can select photos and share them through Android's share menu, for example to a
+messaging or email app. Archivist then hands that app the original files, decrypted on
+your device; it never sends them anywhere itself. By default the location (GPS
+coordinates) is removed from the copies shared, and you can choose to keep it. Once
+shared, the files are in the app you picked, and what it does with them is governed by
+its own privacy policy, not this one. The decrypted copies stay in Archivist's private
+storage on your phone for up to a day, so that an app which reads them later (an email
+draft, say) still can, and are deleted when you sign out.
+
 ## Preview without an account
 
 The first screen offers "Preview without an account" as an alternative to connecting to

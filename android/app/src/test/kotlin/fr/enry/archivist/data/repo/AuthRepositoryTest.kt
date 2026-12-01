@@ -41,6 +41,7 @@ class AuthRepositoryTest {
     private lateinit var masterKeyHolder: MasterKeyHolder
     private lateinit var hashSecretHolder: HashSecretHolder
     private val regionTiles = FakeRegionTileCache(size = 870_817)
+    private val sharedFiles = fr.enry.archivist.testutil.FakeSharedFilesCache()
     private lateinit var repository: AuthRepository
 
     private val host = "photos.example.com"
@@ -76,6 +77,7 @@ class AuthRepositoryTest {
                 masterKeyHolder = masterKeyHolder,
                 hashSecretHolder = hashSecretHolder,
                 regionTiles = regionTiles,
+                sharedFiles = sharedFiles,
             )
     }
 
@@ -221,5 +223,15 @@ class AuthRepositoryTest {
 
             assertEquals(1, regionTiles.clears)
             assertEquals(0L, regionTiles.sizeBytes())
+        }
+
+    @Test
+    fun `sign-out deletes the files prepared for sharing`() =
+        runTest {
+            connectInstance()
+
+            repository.signOut()
+
+            assertEquals(1, sharedFiles.wipes)
         }
 }

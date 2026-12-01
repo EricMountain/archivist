@@ -2,6 +2,7 @@ package fr.enry.archivist.testutil
 
 import fr.enry.archivist.sync.DeviceFolder
 import fr.enry.archivist.sync.DeviceMediaFile
+import fr.enry.archivist.sync.LocalFileInfo
 import fr.enry.archivist.sync.MediaDeleteOutcome
 import fr.enry.archivist.sync.MediaStoreSource
 import java.io.ByteArrayInputStream
@@ -45,6 +46,19 @@ class FakeMediaStoreSource : MediaStoreSource {
 
     override fun openInputStream(contentUri: String): InputStream =
         ByteArrayInputStream(contentByUri[contentUri] ?: error("no fake content for $contentUri"))
+
+    /** What [fileInfo] answers per URI; unset URIs answer null (not in MediaStore). */
+    val fileInfos = mutableMapOf<String, LocalFileInfo>()
+
+    override suspend fun fileInfo(contentUri: String): LocalFileInfo? = fileInfos[contentUri]
+
+    /** Puts [content] at [contentUri] without listing it in a folder. */
+    fun putContent(
+        contentUri: String,
+        content: ByteArray,
+    ) {
+        contentByUri[contentUri] = content
+    }
 
     override suspend fun requestDelete(contentUris: List<String>): MediaDeleteOutcome {
         deleteRequests.add(contentUris)

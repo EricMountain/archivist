@@ -75,6 +75,19 @@
             </intent-filter>
         </activity>
 
+        <!-- Sharing originals (android.md): hands the decrypted files ShareRepository
+             prepared under cacheDir/share/ to the app the user picks. Not exported;
+             receivers get read access only through the per-intent URI grant. -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.share"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/share_paths" />
+        </provider>
+
         <!-- ArchivistApplication implements Configuration.Provider so WorkManager
              uses HiltWorkerFactory (UploadWorker is @HiltWorker, no plain
              (Context, WorkerParameters) constructor for reflection to find) — but

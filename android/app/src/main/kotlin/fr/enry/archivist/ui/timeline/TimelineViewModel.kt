@@ -125,6 +125,28 @@ class TimelineViewModel
                 .map { it?.host }
                 .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
+        private val _photoSelection = MutableStateFlow(PhotoSelection())
+
+        /** Photos selected for sharing (android.md "Sharing originals"). Lives here so it
+         * survives rotation and the filter's paging; like the filter, not the process. */
+        val photoSelection: StateFlow<PhotoSelection> = _photoSelection.asStateFlow()
+
+        fun toggleSelected(photoId: String) {
+            _photoSelection.update { it.toggle(photoId) }
+        }
+
+        /** A long-press drag: [base] is the selection when the press began. */
+        fun sweepSelected(
+            base: Set<String>,
+            swept: List<String>,
+        ) {
+            _photoSelection.value = sweepSelection(base, swept)
+        }
+
+        fun clearSelection() {
+            _photoSelection.value = PhotoSelection()
+        }
+
         /**
          * Bumped by a completed jump, which rebuilds the `Pager` rather than letting the
          * existing one carry on over a cache it no longer describes.

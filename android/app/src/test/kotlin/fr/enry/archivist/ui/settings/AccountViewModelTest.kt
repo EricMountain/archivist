@@ -114,6 +114,7 @@ class AccountViewModelTest {
                 masterKeyHolder = MasterKeyHolder(),
                 hashSecretHolder = HashSecretHolder(),
                 regionTiles = FakeRegionTileCache(),
+                sharedFiles = fr.enry.archivist.testutil.FakeSharedFilesCache(),
             )
         val accountRepository =
             AccountRepository(

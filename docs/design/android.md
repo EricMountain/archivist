@@ -496,6 +496,8 @@ battery, so "only while charging" should be genuinely offered rather than buried
   counts, and fetching them would be a bulk download. Reaching the oldest photos of a big
   selection means paging through everything newer. The rail is hidden until the first
   pages are in.
+  **Long-press** enters selection mode for sharing (see "Sharing originals"); the top
+  band then shows the selection bar instead of the chip and `⋮`.
 * **Photo detail** — 2048 thumbnail, pinch-zoom, original on demand, rendition list
   ("JPEG · RAW") with per-rendition delete. A **location row** under the date: the label
   from `#META.place` (locality, then region unless absent or equal to the locality, then
@@ -933,6 +935,184 @@ default.
 Re-adding deliberately is possible — it sets `reAddDeleted` on the upload, which is
 also what stops a bulk sync from resurrecting anything.
 
+## Sharing originals
+
+Built by plan `share-originals.md` (see `STATUS.md` for what is verified). Select one or more photos and hand their **original files** — not a
+thumbnail, not a recompressed copy — to another app through the system share sheet
+(Signal, WhatsApp, Gmail, Drive, Nearby Share…). Entirely client-side: no new endpoint,
+no data-model change, nothing the server learns that "View original" doesn't already
+tell it (a `GET /photos/{id}` and a `/media/*` fetch per photo).
+
+### Selecting
+
+* **Timeline** (unfiltered and filtered alike): **long-press** a cell to enter selection
+  mode with that photo selected. In selection mode a tap toggles a cell instead of opening
+  the detail, and a long-press-then-drag selects the range swept over (every photo
+  between the start and the finger, in grid order, added to what was selected before the
+  press; dragging back shrinks only the sweep). The grid doesn't scroll while sweeping,
+  and doesn't auto-scroll at its edges: a longer selection is built by sweeping,
+  scrolling and sweeping or tapping again. Lifting the finger after a long press doesn't
+  count as a tap. Deselecting the last photo leaves selection mode. Selected cells shrink
+  slightly and carry a check badge, unselected ones an empty ring; video previews stop
+  playing. The top band swaps the filter chip and `⋮` for a
+  **selection bar** on the same translucent surface: `✕`, "3 selected", and **Share**.
+  Back or `✕` clears the selection. Fast scroll and the rail keep working, so a selection
+  can span months.
+* **Photo detail**: **Share** in the `⋮` menu shares the current photo, and each row of
+  the rendition list gets a share action next to "view original", which is how a RAW (or
+  the MOV half of a Live Photo) is shared on purpose.
+* The selection is a `Set<photoId>` in `TimelineViewModel`, so it survives rotation and
+  the place filter's paging; like the filter it **does not survive the process**. It is
+  cleared once the chooser has the files. A photo deleted elsewhere while selected stays
+  in the set (Room can't tell "deleted" from "outside the loaded window", least of all in
+  filter mode); the share dialog lists it as couldn't-be-loaded instead. Not offered in
+  the trash or in reviewer preview mode.
+* **Cap: 100 photos** per share. Receivers impose their own lower limits (attachment
+  counts, Gmail's 25 MB); the share sheet is where those are discovered, not something
+  the app tries to predict per target. A tap or sweep past the cap is refused and the
+  selection bar says so. The bar shows the count only — the size is known once rendition
+  metadata is in (below).
+
+### What gets shared
+
+One file per photo: its **primary rendition** (`#META.primaryRend`, design.md "Primary
+rendition"), i.e. the JPEG/HEIC of a JPEG+RAW pair, the still of a Live Photo, the
+video of a video. The other renditions only go out via the detail screen's per-rendition
+action. The bytes are the stored original byte for byte — HEIC stays HEIC; converting
+for receivers that can't read it isn't built (see "Open questions").
+
+**File names** are the rendition's own (`fileName()`, `IMG_4021.HEIC`), because a
+recipient saving the attachment should get the camera's name, not a ULID. Two selected
+photos can share a name (`IMG_0001.JPG` from two cameras), so each file lives in its own
+numbered directory and keeps its exact name.
+
+### Location
+
+A photo's original usually carries GPS, and sending it by e-mail or as a document hands
+the recipient the exact spot. Some messengers strip metadata themselves, others don't,
+and the app can't know which target the user will tap in the chooser. So the
+**Share** action first opens a small dialog (an `AlertDialog`, like every other prompt
+in the app; "sheet" below means this dialog):
+
+* "Share 12 photos · 84 MB" (size summed from the renditions' `plainBytes` once their
+  details are fetched; "12 photos" with a spinner until then). Photos whose details
+  couldn't be fetched are named as "couldn't be loaded and won't be shared"; pressing
+  Share accepts that.
+* A **Remove location** switch, **on by default**, remembered across shares in a device-local DataStore
+  preference (a share is a per-device act, unlike the owner-level
+  `stripLocationOnUpload`).
+* With it on, every file goes through the same strippers upload uses
+  (`LocationStripper`: `ExifInterface` for JPEG/PNG/WebP/HEIC, `Mp4BoxEditor` for
+  MP4/MOV) applied to the **decrypted temp copy**, never the MediaStore file. A file no
+  stripper handles (RAW, an unknown container) is listed in the sheet — "1 file will keep
+  its location (DNG)" — so the user can turn the switch off or deselect it, rather than
+  having it silently sent with GPS or silently dropped.
+* Photos uploaded while `stripLocationOnUpload` was on already have no GPS in the archive;
+  stripping them again is harmless and not special-cased.
+
+Only location is removed; camera make/model, timestamps and the rest of EXIF stay, since
+"originals" is the point.
+
+### Getting the plaintext
+
+Per selected photo, at most **3 in flight**:
+
+1. `GET /photos/{photoId}` (already cached in `DetailViewModel` when shared from the
+   detail screen) for the primary rendition's `s3Key`, `encChunkSize`, `encIv`,
+   `plainBytes` and path.
+2. **Local fast path.** If an `upload_queue` row has that `renditionId` in state `DONE`,
+   and its `localUri` still resolves in MediaStore with the same size and
+   `DATE_MODIFIED` as the row's `plainBytes`/`fileMtimeEpochSec`, and that size is also
+   the rendition's `plainBytes`, the phone still holds the identical file: it is
+   **copied** from MediaStore into the share directory, with no download and no
+   decryption. Size and mtime, not a re-hash: hashing a video to save downloading it
+   would cost about as much I/O as it saves, and an edit changes the mtime. The size
+   check against the rendition also rules out a file uploaded with
+   `stripLocationOnUpload` on, whose archived copy is smaller than the local one, so the
+   fast path never sends something the archive doesn't hold. It copies rather than handing
+   over the `content://media/…` URI itself, because the URI `upload_queue` stores is a
+   `MediaStore.Files` one, and what a receiver reading it through a grant gets back
+   (location redacted or not, by the *receiver's* `ACCESS_MEDIA_LOCATION`) isn't ours to
+   decide; one delivery path also means one file name and size behaviour for receivers.
+3. **Otherwise** `PhotoDetailRepository.downloadOriginalToFile` streams and decrypts into
+   the share directory: one crypto segment in memory whatever the size, so a 2 GB video
+   is fine. Never `downloadOriginal`, whose 48 MiB in-memory cap exists for display.
+
+The sheet becomes a progress view ("Preparing 4 of 12 · 31 / 84 MB") with **Cancel**,
+which cancels the jobs and deletes the batch. Preparation runs in `viewModelScope`, not
+WorkManager: it is something the user is watching. It carries on while the app is in the
+background (the activity isn't destroyed by that), and a process death simply loses it;
+the next start's sweep removes whatever it left. Progress advances per finished file. Before starting, `StatFs` on `cacheDir` must show the
+downloads' total plus 10 % free, else "Not enough space to prepare these files (84 MB
+needed)". A photo that fails (404, decrypt failure, network) doesn't sink the batch:
+the rest are shared and the sheet says "2 photos couldn't be prepared" with Retry.
+
+Downloading needs the master key, which is normally already in memory: it stays there
+for the whole session, backgrounding included, and is only cleared by sign-out or account
+deletion (see "Auth and key unlock"). So in practice Share never prompts. If the key is
+absent the whole app is already in its locked state (see "Locked state"); a share that
+somehow starts without it fails with that same unlock prompt rather than half-working
+through the local fast path.
+
+### Handing over
+
+* A `FileProvider` (`${applicationId}.share`, exported `false`,
+  `grantUriPermissions="true"`) serving only `cacheDir/share/`. Its `OpenableColumns`
+  give receivers the real `DISPLAY_NAME` and `SIZE`.
+* One file: `ACTION_SEND` with `EXTRA_STREAM`. Several: `ACTION_SEND_MULTIPLE` with an
+  `EXTRA_STREAM` list. Both also set `ClipData` with every URI and
+  `FLAG_GRANT_READ_URI_PERMISSION`: the grant only reaches the chosen app through
+  `Intent.createChooser` when the URIs are in `ClipData`.
+* MIME type: the exact one when every file shares it (`image/jpeg`), else the common
+  top-level (`image/*`, `video/*`), else `*/*`. A mixed photos+videos share as `*/*`
+  hides targets that only declare `image/*`; that is the receiver's declaration, not
+  something to paper over.
+* No `EXTRA_TEXT`, no `EXTRA_SUBJECT`: nothing beyond the files leaves.
+
+### Lifetime of the plaintext copies
+
+There is no signal for "the receiver is done reading". Signal and WhatsApp copy at
+once; Gmail can read the attachment only when the message is sent, possibly from a
+saved draft much later. Deleting on return from the chooser would break exactly those.
+
+So each share is a batch directory, `cacheDir/share/<ULID>/`, and batches are swept:
+
+* older than **24 h**, at app start and when a new share begins;
+* **all of them** on sign-out (`AuthRepository.signOut`, which account deletion also
+  goes through), alongside the region tiles.
+
+Plaintext therefore sits in app-private storage for up to a day. That is the same
+exposure as Coil's plaintext thumbnail cache and "View original"'s temp files, and
+`cacheDir` is outside backup (`allowBackup="false"` anyway). The OS may also evict it
+under storage pressure, which only costs a late Gmail send.
+
+**Rejected:** a custom `ContentProvider` that decrypts on the fly from the network
+straight into the receiver's read, leaving nothing at rest. Its descriptors are pipes,
+so not seekable (video receivers seek, some read the header twice), it has no `SIZE`
+before reading everything, and every read fails if the app's process is killed or the
+key is locked by the time the receiver gets to it, which for Gmail is routine.
+
+### Privacy documents
+
+Nothing goes to the author or the server that "View original" doesn't already send.
+What changes is that original bytes, with location unless removed, can leave the
+device to an app the user chooses. That is a user-initiated transfer, which Play's
+Data Safety form doesn't count as sharing; `docs/play/privacy-policy.md` and
+`data-safety.md` should still get one sentence each saying the app can pass originals
+to other apps when the user asks, and that location is removed by default.
+
+### Testing
+
+* JVM: MIME reduction, name-collision layout, the local-fast-path decision (size/mtime
+  match, row not `DONE`, URI gone), the 24 h sweep and the sign-out wipe, the
+  partial-failure result.
+* Instrumented: share a photo through the `FileProvider` URI and read it back via
+  `ContentResolver` as another caller would — bytes equal the original, `DISPLAY_NAME`
+  and `SIZE` right; with Remove location on, `ExifInterface` finds no `TAG_GPS_*` and a
+  video's `loci`/`©xyz` box reads as `free`.
+* By hand: one photo to Signal, ten to WhatsApp as documents, a video to Gmail sent from
+  a draft the next morning (the 24 h case).
+
 ## Reviewer preview mode
 
 The Play Console offers two ways to satisfy the account-access requirement for an app
@@ -1007,7 +1187,15 @@ canonical source, so it's treated like the application ID rather than like
 
 ## Open questions
 
-None outstanding. Cross-language format compatibility is settled under
+* **Sharing HEIC to receivers that can't read it.** "Sharing originals" sends HEIC as
+  HEIC. Some desktop mail clients still can't open it; a "Convert to JPEG" switch in the
+  share sheet would fix that at the cost of no longer being the original. Not decided;
+  wait to see whether it bites.
+* **Remove location by default when sharing?** Chosen as on, the privacy-preserving
+  default. The cost is that a user sharing to their own Drive for safekeeping gets a
+  stripped copy unless they flip it; revisit if that turns out to be the common case.
+
+Nothing else outstanding. Cross-language format compatibility is settled under
 "Interoperability" in `design.md`: a published spec plus Tink conformance vectors,
 rather than Kotlin Multiplatform, which wouldn't have helped the Python and Go clients
 that need to import and export.

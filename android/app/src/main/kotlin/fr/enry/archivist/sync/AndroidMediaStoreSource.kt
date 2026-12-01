@@ -101,6 +101,29 @@ class AndroidMediaStoreSource
          * mention of this as the per-device alternative to "Strip location from
          * uploads") must keep reading the ordinary, already-redacted `Uri`.
          */
+        override suspend fun fileInfo(contentUri: String): LocalFileInfo? =
+            withContext(Dispatchers.IO) {
+                try {
+                    context.contentResolver.query(
+                        Uri.parse(contentUri),
+                        arrayOf(MediaStore.Files.FileColumns.SIZE, MediaStore.Files.FileColumns.DATE_MODIFIED),
+                        null,
+                        null,
+                        null,
+                    )?.use { cursor ->
+                        if (!cursor.moveToFirst()) return@use null
+                        LocalFileInfo(
+                            size = cursor.getLong(cursor.getColumnIndexOrThrow(MediaStore.Files.FileColumns.SIZE)),
+                            dateModifiedEpochSec =
+                                cursor.getLong(cursor.getColumnIndexOrThrow(MediaStore.Files.FileColumns.DATE_MODIFIED)),
+                        )
+                    }
+                } catch (e: SecurityException) {
+                    // Media permission revoked since the upload: not on the fast path, then.
+                    null
+                }
+            }
+
         override fun openInputStream(contentUri: String): InputStream =
             context.contentResolver.openInputStream(originalIfPermitted(context, Uri.parse(contentUri)))
                 ?: throw FileNotFoundException(contentUri)

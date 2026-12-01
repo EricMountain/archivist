@@ -64,4 +64,13 @@ interface MediaStoreSource {
     /** Plan step 2.13's "remove from both" — deletes one asset's local file(s) (a
      * multi-rendition asset can have more than one) from `MediaStore`. */
     suspend fun requestDelete(contentUris: List<String>): MediaDeleteOutcome
+
+    /** What MediaStore says now about one file, or null when it no longer knows it.
+     * Sharing uses it to tell whether the archived original is still on the phone
+     * unchanged (android.md "Sharing originals", local fast path). The default answers
+     * "unknown", which only ever costs a download. */
+    suspend fun fileInfo(contentUri: String): LocalFileInfo? = null
 }
+
+/** A local file's MediaStore `SIZE` and `DATE_MODIFIED` (epoch seconds). */
+data class LocalFileInfo(val size: Long, val dateModifiedEpochSec: Long)

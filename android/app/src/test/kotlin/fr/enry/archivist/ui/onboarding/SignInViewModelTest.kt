@@ -92,6 +92,7 @@ class SignInViewModelTest {
                 MasterKeyHolder(),
                 HashSecretHolder(),
                 FakeRegionTileCache(),
+                fr.enry.archivist.testutil.FakeSharedFilesCache(),
             )
 
         runTest(dispatcher) {

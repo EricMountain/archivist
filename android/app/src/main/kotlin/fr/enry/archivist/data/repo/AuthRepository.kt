@@ -31,6 +31,7 @@ class AuthRepository
         private val masterKeyHolder: MasterKeyHolder,
         private val hashSecretHolder: HashSecretHolder,
         private val regionTiles: RegionTileCache,
+        private val sharedFiles: fr.enry.archivist.share.SharedFilesCache,
     ) {
         fun currentSession(host: String): AuthSession? = tokenStore.get(host)
 
@@ -127,6 +128,8 @@ class AuthRepository
             hashSecretHolder.clear()
             // The instance's region tiles: they say roughly where this account's photos are.
             regionTiles.clear()
+            // Decrypted originals prepared for sharing (android.md "Sharing originals").
+            sharedFiles.wipe()
             val session = tokenStore.get(instance.host) ?: return
             cognitoAuthClient.revoke(instance.document.region, instance.document.cognito.clientId, session.refreshToken)
             tokenStore.clear(instance.host)

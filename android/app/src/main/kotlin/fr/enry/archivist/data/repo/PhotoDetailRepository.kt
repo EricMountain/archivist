@@ -108,8 +108,8 @@ class PhotoDetailRepository
         private val archivistApiFactory: ArchivistApiFactory,
         private val masterKeyHolder: MasterKeyHolder,
         private val okHttpClient: OkHttpClient,
-    ) : OriginalDownloader {
-        suspend fun fetchDetail(photoId: String): PhotoDetail {
+    ) : OriginalDownloader, fr.enry.archivist.share.PhotoDetailSource {
+        override suspend fun fetchDetail(photoId: String): PhotoDetail {
             val instance = instanceStore.current.first() ?: throw IOException("no connected instance")
             val api = archivistApiFactory.create(instance.host, instance.document.region, instance.document.cognito.clientId)
             val response = api.getPhoto(photoUrl(instance.document.apiBase, photoId))

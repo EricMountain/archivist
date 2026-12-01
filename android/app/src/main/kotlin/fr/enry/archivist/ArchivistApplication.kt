@@ -55,6 +55,8 @@ class ArchivistApplication : Application(), Configuration.Provider, SingletonIma
         fun baseOkHttpClient(): OkHttpClient
 
         fun imageLoadMetrics(): ImageLoadMetrics
+
+        fun sharedFilesCache(): fr.enry.archivist.share.SharedFilesCache
     }
 
     @Inject
@@ -77,6 +79,9 @@ class ArchivistApplication : Application(), Configuration.Provider, SingletonIma
             holders.scanScheduler().arm()
             holders.scanScheduler().scanNow()
             holders.uploadQueueDao().deleteFailedBefore(failedRowCutoff())
+            // Decrypted originals prepared for a share more than a day ago (android.md
+            // "Sharing originals").
+            holders.sharedFilesCache().sweep()
         }
     }
 
