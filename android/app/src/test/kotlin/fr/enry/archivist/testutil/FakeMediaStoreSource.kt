@@ -28,8 +28,9 @@ class FakeMediaStoreSource : MediaStoreSource {
         displayName: String,
         content: ByteArray,
         dateAdded: Long = 0L,
+        dateTakenMs: Long? = null,
     ) {
-        val file = DeviceMediaFile(contentUri, displayName, bucketId, content.size.toLong(), 0L, dateAdded)
+        val file = DeviceMediaFile(contentUri, displayName, bucketId, content.size.toLong(), 0L, dateAdded, dateTakenMs, "image/jpeg")
         filesByBucket.getOrPut(bucketId) { mutableListOf() }.add(file)
         contentByUri[contentUri] = content
         val existingIndex = folders.indexOfFirst { it.bucketId == bucketId }
@@ -42,7 +43,19 @@ class FakeMediaStoreSource : MediaStoreSource {
 
     override suspend fun listFolders(): List<DeviceFolder> = folders.toList()
 
-    override suspend fun listFiles(bucketId: String): List<DeviceMediaFile> = filesByBucket[bucketId]?.toList() ?: emptyList()
+    override suspend fun listFiles(
+        bucketId: String,
+        addedAfterEpochSec: Long?,
+    ): List<DeviceMediaFile> =
+        filesByBucket[bucketId].orEmpty().filter { addedAfterEpochSec == null || it.dateAdded > addedAfterEpochSec }
+
+    override suspend fun filesByUri(contentUris: List<String>): List<DeviceMediaFile> =
+        filesByBucket.values.flatten().filter { it.contentUri in contentUris }
+
+    /** The file is deleted from the phone outside the app. */
+    fun removeFile(contentUri: String) {
+        filesByBucket.values.forEach { files -> files.removeAll { it.contentUri == contentUri } }
+    }
 
     override fun openInputStream(contentUri: String): InputStream =
         ByteArrayInputStream(contentByUri[contentUri] ?: error("no fake content for $contentUri"))

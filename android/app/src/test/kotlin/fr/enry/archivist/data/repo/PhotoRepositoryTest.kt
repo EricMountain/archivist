@@ -5,9 +5,12 @@ import fr.enry.archivist.data.local.InstanceStore
 import fr.enry.archivist.data.local.TokenStore
 import fr.enry.archivist.data.local.db.AppDatabase
 import fr.enry.archivist.data.local.db.AssetStatus
+import fr.enry.archivist.data.local.db.DevicePhotoEntity
 import fr.enry.archivist.data.local.db.PhotoEntity
 import fr.enry.archivist.data.local.db.TimelineKey
+import fr.enry.archivist.data.local.db.UploadState
 import fr.enry.archivist.data.local.db.buildTestDatabase
+import fr.enry.archivist.data.local.db.devicePhotoId
 import fr.enry.archivist.data.remote.ArchivistApiFactory
 import fr.enry.archivist.data.remote.CognitoAuthClient
 import fr.enry.archivist.data.remote.DiscoveryDocument
@@ -320,5 +323,87 @@ class PhotoRepositoryTest {
     fun `fetchTimelineBounds with no connected instance returns null, not a crash`() =
         runTest {
             assertEquals(null, repository.fetchTimelineBounds())
+        }
+
+    private fun cached(
+        photoId: String,
+        takenAt: String,
+    ) = PhotoEntity(photoId, takenAt, 0, "image/jpeg", 1, 1, AssetStatus.READY, emptyMap(), "dek", "mk-1")
+
+    private suspend fun finishedUpload(
+        photoId: String,
+        takenAt: String,
+    ) {
+        val uri = "content://media/$photoId"
+        db.uploadQueueDao().insert(queueRow(uri, UploadState.DONE, photoId, takenAt))
+        db.devicePhotoDao().apply(listOf(DevicePhotoEntity(devicePhotoId(uri), uri, takenAt, 0, "image/jpeg", 1, 1)), emptyList())
+    }
+
+    /** Uploads run in parallel: the newer photo finished first, so the older one is inside
+     * the cached window, where refreshLatest never looks. */
+    @Test
+    fun `syncFinishedUploads fetches a photo older than the newest cached one, then retires its device row`() =
+        runTest {
+            connectInstance()
+            db.photoDao().upsertAll(listOf(cached("newer", "2024-01-03T00:00:00.000Z"), cached("oldest", "2024-01-01T00:00:00.000Z")))
+            finishedUpload("late", "2024-01-02T00:00:00.000Z")
+            server.enqueue(MockResponse().setBody("""{"items":[${photoJson("newer", "2024-01-03T00:00:00.000Z")}]}"""))
+            server.enqueue(MockResponse().setBody("""{"items":[${photoJson("late", "2024-01-02T00:00:00.000Z")}]}"""))
+
+            repository.syncFinishedUploads()
+
+            server.takeRequest()
+            val request = server.takeRequest().requestUrl!!
+            assertEquals("2024-01-01T23:59:59.000Z", request.queryParameter("from"))
+            assertEquals("2024-01-02T00:00:01.000Z", request.queryParameter("to"))
+            assertNotNull(db.photoDao().getByPhotoId("late"))
+            assertEquals(emptyList<DevicePhotoEntity>(), db.devicePhotoDao().getAll())
+        }
+
+    @Test
+    fun `a failed fetch keeps the device row, and the next call retries`() =
+        runTest {
+            connectInstance()
+            db.photoDao().upsertAll(listOf(cached("newer", "2024-01-03T00:00:00.000Z"), cached("oldest", "2024-01-01T00:00:00.000Z")))
+            finishedUpload("late", "2024-01-02T00:00:00.000Z")
+            server.enqueue(MockResponse().setBody("""{"items":[]}"""))
+            server.enqueue(MockResponse().setResponseCode(500))
+
+            assertEquals(500, runCatching { repository.syncFinishedUploads() }.exceptionOrNull().let { (it as retrofit2.HttpException).code() })
+            assertEquals(1, db.devicePhotoDao().getAll().size)
+
+            server.enqueue(MockResponse().setBody("""{"items":[]}"""))
+            server.enqueue(MockResponse().setBody("""{"items":[${photoJson("late", "2024-01-02T00:00:00.000Z")}]}"""))
+            repository.syncFinishedUploads()
+            assertNotNull(db.photoDao().getByPhotoId("late"))
+            assertEquals(0, db.devicePhotoDao().getAll().size)
+        }
+
+    /** A duplicate of a trashed photo: nothing live to show, and not asked for twice. */
+    @Test
+    fun `a finished upload the server's timeline doesn't have is retired and not asked for again`() =
+        runTest {
+            connectInstance()
+            db.photoDao().upsertAll(listOf(cached("newer", "2024-01-03T00:00:00.000Z"), cached("oldest", "2024-01-01T00:00:00.000Z")))
+            finishedUpload("trashed", "2024-01-02T00:00:00.000Z")
+            repeat(3) { server.enqueue(MockResponse().setBody("""{"items":[]}""")) }
+
+            repository.syncFinishedUploads()
+            assertEquals(0, db.devicePhotoDao().getAll().size)
+            repository.syncFinishedUploads()
+
+            assertEquals(3, server.requestCount)
+        }
+
+    @Test
+    fun `back to the present lands on a newer photo still only on the phone`() =
+        runTest {
+            connectInstance()
+            val uri = "content://media/1"
+            val device = DevicePhotoEntity(devicePhotoId(uri), uri, "2024-02-01T00:00:00.000Z", 0, "image/jpeg", 1, 1)
+            db.devicePhotoDao().apply(listOf(device), emptyList())
+            server.enqueue(MockResponse().setBody("""{"items":[${photoJson("p", "2024-01-01T00:00:00.000Z")}]}"""))
+
+            assertEquals(TimelineKey(device.takenAt, device.photoId), repository.jumpTo(null)?.landing)
         }
 }

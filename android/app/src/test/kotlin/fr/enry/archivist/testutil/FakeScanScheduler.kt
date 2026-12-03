@@ -12,7 +12,7 @@ class FakeScanScheduler : ScanScheduler {
         armCallCount++
     }
 
-    override suspend fun scanNow() {
+    override suspend fun scanNow(replace: Boolean) {
         scanNowCallCount++
     }
 }

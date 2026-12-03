@@ -8,9 +8,11 @@ import androidx.paging.RemoteMediator
 import androidx.room.Transactor
 import androidx.room.useWriterConnection
 import fr.enry.archivist.data.local.InstanceStore
+import fr.enry.archivist.data.local.StoredInstance
 import fr.enry.archivist.data.local.db.AppDatabase
 import fr.enry.archivist.data.local.db.HistogramEntity
 import fr.enry.archivist.data.local.db.TimelineKey
+import fr.enry.archivist.data.local.db.UploadState
 import fr.enry.archivist.data.local.db.localDate
 import fr.enry.archivist.data.local.db.PhotoEntity
 import fr.enry.archivist.data.remote.ArchivistApiFactory
@@ -23,6 +25,8 @@ import javax.inject.Singleton
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 /** Server's own `MAX_LIMIT` (`routes/photos.ts`) is 200; this is a client-side choice
  * well under that, sized for grid smoothness rather than round-trip count. */
@@ -51,6 +55,12 @@ data class JumpOutcome(val landing: TimelineKey?)
  * photos of one day plus the twelve-hour slack of [lastInstantOnOrBefore], so this is
  * generous; a scan that fills without a match falls through to the network. */
 private const val LOCAL_LANDING_SCAN = 500
+
+/** Sorts after every ULID and every `device:` id. */
+private const val AFTER_ANY_ID = "~"
+
+/** Slack around a finished upload's `takenAt` when fetching its row. */
+private const val TAKEN_AT_SLACK_SEC = 1L
 
 /** One page, at the server's own cap: the most new photos a finished upload can bring
  * into the window without leaving part of them for PREPEND. */
@@ -88,7 +98,7 @@ class PhotoRepository
                 config = PagingConfig(pageSize = TIMELINE_PAGE_SIZE, enablePlaceholders = false),
                 initialKey = initialKey,
                 remoteMediator = mediator,
-                pagingSourceFactory = { TimelinePagingSource(db, db.photoDao(), jumpCoordinator) },
+                pagingSourceFactory = { TimelinePagingSource(db, jumpCoordinator) },
             ).flow
 
         /** Whether the local cache holds any photos at all — see
@@ -150,7 +160,9 @@ class PhotoRepository
             val boundIso = ISO_MILLIS_UTC.format(lastInstantOnOrBefore(day))
             val completeThrough = db.timelineWindowDao().completeThrough()
             if (completeThrough != null && completeThrough < boundIso) return null
-            val candidates = db.photoDao().pageAtOrBefore(boundIso, LOCAL_LANDING_SCAN)
+            // Through the grid's own queries, so a day with only not-yet-uploaded photos
+            // is landed on too. AFTER_ANY_ID: every row at the bound itself.
+            val candidates = TimelinePageQueries(db.devicePhotoDao()).pageFromKey(boundIso, AFTER_ANY_ID, LOCAL_LANDING_SCAN)
             val landing = candidates.firstOrNull { it.localDate() <= day } ?: return null
             val key = TimelineKey(landing.takenAt, landing.photoId)
             // Skipped, not re-staged, when this is already the live landing — the fix for
@@ -235,6 +247,73 @@ class PhotoRepository
          * are mixed in (see `TimelineScreen`'s grid), so the detail screen paginates
          * over this list directly instead. Same source, same order, just not chunked. */
         fun observeTimeline(): Flow<List<PhotoEntity>> = db.photoDao().observeTimeline()
+
+        private val syncMutex = Mutex()
+        private val sessionStart = ISO_MILLIS_UTC.format(Instant.now())
+
+        /** Finished queue rows already looked for, so one the timeline doesn't have (its
+         * photo is in the trash, say) isn't asked for again on every upload. */
+        private val lookedFor = mutableSetOf<Long>()
+
+        /**
+         * Brings finished uploads into the cache and retires the device photos that stood
+         * in for them. Works from `upload_queue` rather than from the event that prompted
+         * it, so a dropped event loses nothing.
+         *
+         * [refreshLatest] only covers photos newer than the cache. Uploads run several at a
+         * time, so a newer photo often finishes first, and the older one then falls inside
+         * the cached window: it's fetched by its own `takenAt`. Only inside the window,
+         * which is complete, so adding a row there can't leave a hole.
+         *
+         * A device row goes only once its server row is cached or the server had nothing
+         * live to give; a network failure throws, leaving it in place for the next call.
+         */
+        suspend fun syncFinishedUploads() =
+            syncMutex.withLock {
+                refreshLatest()
+                val instance = instanceStore.current.first() ?: return@withLock
+                for (row in db.uploadQueueDao().getDoneNotCached(sessionStart)) {
+                    if (row.id !in lookedFor) {
+                        row.takenAt?.let(Instant::parse)?.let { fetchAround(it, instance) }
+                        lookedFor += row.id
+                    }
+                }
+                retireArchivedDevicePhotos()
+            }
+
+        private suspend fun fetchAround(
+            takenAt: Instant,
+            instance: StoredInstance,
+        ) {
+            val iso = ISO_MILLIS_UTC.format(takenAt)
+            val oldest = db.photoDao().oldestTakenAt() ?: return
+            val newest = db.photoDao().pageFromStart(1).firstOrNull()?.takenAt ?: return
+            val reachesOldest = db.timelineCursorDao().observe().first()?.cursor == null
+            if (iso > newest || (iso < oldest && !reachesOldest)) return
+            val api = archivistApiFactory.create(instance.host, instance.document.region, instance.document.cognito.clientId)
+            val response =
+                api.getPhotos(
+                    photosUrl(instance.document.apiBase),
+                    limit = REFRESH_LATEST_LIMIT,
+                    from = ISO_MILLIS_UTC.format(takenAt.minusSeconds(TAKEN_AT_SLACK_SEC)),
+                    to = ISO_MILLIS_UTC.format(takenAt.plusSeconds(TAKEN_AT_SLACK_SEC)),
+                    order = "asc",
+                )
+            db.photoDao().upsertAll(response.items.map { it.toEntity() })
+        }
+
+        private suspend fun retireArchivedDevicePhotos() {
+            val dao = db.devicePhotoDao()
+            val done = dao.getAll().filter { db.uploadQueueDao().getByLocalUri(it.localUri)?.state == UploadState.DONE }
+            // One that finished since getDoneNotCached ran has its own call coming.
+            val retired =
+                done.filter { device ->
+                    val row = db.uploadQueueDao().getByLocalUri(device.localUri)
+                    val photoId = row?.photoId
+                    row == null || photoId == null || row.id in lookedFor || db.photoDao().getByPhotoId(photoId) != null
+                }
+            if (retired.isNotEmpty()) dao.apply(emptyList(), retired.map { it.localUri })
+        }
 
         /** Called once per finished upload (see [UploadEvents]'s own doc) to fold the
          * newest server-known photos into the local cache. Deliberately *not*

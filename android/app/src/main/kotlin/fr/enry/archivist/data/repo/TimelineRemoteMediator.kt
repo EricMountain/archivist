@@ -15,6 +15,7 @@ import fr.enry.archivist.data.local.db.PhotoEntity
 import fr.enry.archivist.data.local.db.TimelineCursorEntity
 import fr.enry.archivist.data.local.db.TimelineKey
 import fr.enry.archivist.data.local.db.localDate
+import fr.enry.archivist.data.local.db.toPhotoEntity
 import fr.enry.archivist.data.remote.ArchivistApi
 import fr.enry.archivist.data.remote.ArchivistApiFactory
 import fr.enry.archivist.data.remote.PhotosPageResponse
@@ -131,7 +132,14 @@ class TimelineRemoteMediator(
             // the same day skip the network. A rebuilt Pager starts *at* the landing
             // (`initialKey`), so they don't need to be missing to be below it.
             val entities = page.items.map { it.toEntity() }
-            val landOn = if (day == null) entities.firstOrNull() else entities.getOrNull(entities.landingIndexFor(day))
+            // "The present" starts at a photo still only on this phone, when that's newer.
+            val landOn =
+                if (day == null) {
+                    listOfNotNull(entities.firstOrNull(), db.devicePhotoDao().newestPending()?.toPhotoEntity())
+                        .maxWithOrNull(compareBy({ it.takenAt }, { it.photoId }))
+                } else {
+                    entities.getOrNull(entities.landingIndexFor(day))
+                }
 
             // Near the oldest end of the library the page runs out short: the last few
             // photos, not a screenful. Committed alone, that window was drawn as a few

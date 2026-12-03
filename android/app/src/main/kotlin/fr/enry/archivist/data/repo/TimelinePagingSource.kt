@@ -4,9 +4,10 @@ import androidx.paging.PagingSource
 import androidx.paging.PagingState
 import androidx.room.InvalidationTracker
 import fr.enry.archivist.data.local.db.AppDatabase
-import fr.enry.archivist.data.local.db.PhotoDao
+import fr.enry.archivist.data.local.db.DevicePhotoDao
 import fr.enry.archivist.data.local.db.PhotoEntity
 import fr.enry.archivist.data.local.db.TimelineKey
+import fr.enry.archivist.data.local.db.toPhotoEntity
 
 /**
  * The local half of plan step 2.11's `Pager` (see [TimelineRemoteMediator]'s own doc for
@@ -37,12 +38,12 @@ class TimelinePagingSource(
     private val queries: KeysetPageQueries,
     private val jumpCoordinator: TimelineJumpCoordinator,
 ) : PagingSource<TimelineKey, PhotoEntity>() {
-    /** The timeline's own source, over the `photos` cache. */
+    /** The timeline's own source: the `photos` cache and the phone's not-yet-uploaded
+     * photos. */
     constructor(
         db: AppDatabase,
-        photoDao: PhotoDao,
         jumpCoordinator: TimelineJumpCoordinator,
-    ) : this(db, PhotoPageQueries(photoDao), jumpCoordinator)
+    ) : this(db, TimelinePageQueries(db.devicePhotoDao()), jumpCoordinator)
 
     private val observer =
         object : InvalidationTracker.Observer(queries.tables) {
@@ -211,29 +212,47 @@ interface KeysetPageQueries {
     ): List<PhotoEntity>
 }
 
-/** The unfiltered timeline's queries: [PhotoDao] over `photos`. */
-class PhotoPageQueries(
-    private val photoDao: PhotoDao,
+private val NEWEST_FIRST = compareByDescending<PhotoEntity> { it.takenAt }.thenByDescending { it.photoId }
+
+/**
+ * The unfiltered timeline's queries: `photos` merged with `device_photos`. Two keyset pages
+ * of [limit][pageFromStart] each always contain the merged page, whichever table it comes
+ * from. Visibility depends on the window and cursor too, hence the extra [tables]; not on
+ * `upload_queue`, whose stage changes would restart the pager several times per upload.
+ * [PhotoRepository.syncFinishedUploads] touches `device_photos` when one finishes.
+ */
+class TimelinePageQueries(
+    private val dao: DevicePhotoDao,
 ) : KeysetPageQueries {
-    override val tables = arrayOf("photos")
+    override val tables = arrayOf("photos", "device_photos", "timeline_window", "timeline_cursor")
 
     override suspend fun pageFromKey(
         takenAt: String,
         photoId: String,
         limit: Int,
-    ) = photoDao.pageFromKey(takenAt, photoId, limit)
+    ) = (dao.photoPageFromKey(takenAt, photoId, limit) + dao.devicePageFromKey(takenAt, photoId, limit).map { it.toPhotoEntity() })
+        .sortedWith(NEWEST_FIRST)
+        .take(limit)
 
-    override suspend fun pageFromStart(limit: Int) = photoDao.pageFromStart(limit)
+    override suspend fun pageFromStart(limit: Int) =
+        (dao.photoPageFromStart(limit) + dao.devicePageFromStart(limit).map { it.toPhotoEntity() })
+            .sortedWith(NEWEST_FIRST)
+            .take(limit)
 
     override suspend fun pageAfter(
         takenAt: String,
         photoId: String,
         limit: Int,
-    ) = photoDao.pageAfter(takenAt, photoId, limit)
+    ) = (dao.photoPageAfter(takenAt, photoId, limit) + dao.devicePageAfter(takenAt, photoId, limit).map { it.toPhotoEntity() })
+        .sortedWith(NEWEST_FIRST)
+        .take(limit)
 
+    /** The [limit] rows nearest the key, so the *last* ones of the sorted merge. */
     override suspend fun pageBefore(
         takenAt: String,
         photoId: String,
         limit: Int,
-    ) = photoDao.pageBefore(takenAt, photoId, limit)
+    ) = (dao.photoPageBefore(takenAt, photoId, limit) + dao.devicePageBefore(takenAt, photoId, limit).map { it.toPhotoEntity() })
+        .sortedWith(NEWEST_FIRST)
+        .takeLast(limit)
 }

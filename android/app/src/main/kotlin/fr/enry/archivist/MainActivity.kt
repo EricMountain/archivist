@@ -21,6 +21,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.CompositionLocalProvider
 import dagger.hilt.android.AndroidEntryPoint
 import androidx.lifecycle.lifecycleScope
+import fr.enry.archivist.data.repo.DevicePhotoRepository
 import fr.enry.archivist.data.repo.PreviewCache
 import fr.enry.archivist.sync.ScanScheduler
 import kotlinx.coroutines.launch
@@ -46,10 +47,15 @@ class MainActivity : ComponentActivity() {
     @Inject
     lateinit var scanScheduler: ScanScheduler
 
-    /** Picks up photos taken since the app was last in front (a no-op if a scan is
-     * already pending -- see [ScanScheduler.scanNow]). */
+    @Inject
+    lateinit var devicePhotoRepository: DevicePhotoRepository
+
+    /** Picks up photos taken since the app was last in front: into the timeline at once
+     * ([DevicePhotoRepository], off the main thread), and into the upload queue when a scan
+     * may run (a no-op if one is already pending -- see [ScanScheduler.scanNow]). */
     override fun onStart() {
         super.onStart()
+        lifecycleScope.launch { devicePhotoRepository.refresh() }
         lifecycleScope.launch { scanScheduler.scanNow() }
     }
 

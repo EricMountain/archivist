@@ -69,6 +69,9 @@ data class UploadQueueEntity(
     val updatedAt: String,
 )
 
+/** One line of [UploadQueueDao.observeStateCounts]. */
+data class QueueStateCount(val kind: String, val n: Int)
+
 @Dao
 interface UploadQueueDao {
     /** Returns the generated [UploadQueueEntity.id] — the caller needs it for a later
@@ -166,6 +169,40 @@ interface UploadQueueDao {
         "SELECT id FROM upload_queue WHERE state IN ('PENDING', 'EXTRACTING', 'THUMBNAILING', 'UPLOADING')",
     )
     suspend fun getActiveIds(): List<Long>
+
+    /** Local URIs of the newest [limit] rows [getActiveIds] would return. */
+    @Query(
+        "SELECT localUri FROM upload_queue WHERE state IN ('PENDING', 'EXTRACTING', 'THUMBNAILING', 'UPLOADING') " +
+            "ORDER BY id DESC LIMIT :limit",
+    )
+    suspend fun getNewestActiveUris(limit: Int): List<String>
+
+    /** Changes when a row is queued, finishes, fails, is retried or is removed, but not as
+     * one moves through the upload's own stages. */
+    @Query(
+        "SELECT CASE WHEN state IN ('DONE', 'FAILED') THEN state ELSE 'ACTIVE' END AS kind, COUNT(*) AS n " +
+            "FROM upload_queue GROUP BY kind ORDER BY kind",
+    )
+    fun observeStateCounts(): Flow<List<QueueStateCount>>
+
+    /** Finished uploads whose server row isn't in the timeline cache: those finished at or
+     * after [since], and any still standing in the timeline as a device photo. */
+    @Query(
+        """
+        SELECT * FROM upload_queue WHERE state = 'DONE' AND photoId IS NOT NULL
+            AND photoId NOT IN (SELECT photoId FROM photos)
+            AND (updatedAt >= :since OR localUri IN (SELECT localUri FROM device_photos))
+        """,
+    )
+    suspend fun getDoneNotCached(since: String): List<UploadQueueEntity>
+
+    /** The asset this row's upload just created, recorded while it's still in flight so the
+     * timeline doesn't show both it and the local file ([DevicePhotoDao]). */
+    @Query("UPDATE upload_queue SET photoId = :photoId WHERE id = :id")
+    suspend fun setPhotoId(
+        id: Long,
+        photoId: String,
+    )
 
     @Query("SELECT * FROM upload_queue ORDER BY createdAt ASC")
     fun observeAll(): Flow<List<UploadQueueEntity>>

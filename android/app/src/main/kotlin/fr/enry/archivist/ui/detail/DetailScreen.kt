@@ -643,7 +643,7 @@ private fun ZoomableThumb(
  * documentation: with `detectTransformGestures`, a real one-finger swipe across an
  * unzoomed thumbnail did nothing at all — the pager below it never saw the gesture.
  */
-private suspend fun PointerInputScope.detectPinchZoom(
+internal suspend fun PointerInputScope.detectPinchZoom(
     canPanWithOneFinger: () -> Boolean,
     onTransform: (zoomChange: Float, panChange: Offset) -> Unit,
 ) {

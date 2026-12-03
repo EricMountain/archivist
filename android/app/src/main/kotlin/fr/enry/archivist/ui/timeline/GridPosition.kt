@@ -215,10 +215,22 @@ internal fun carriedLead(
     columns: Int,
 ): Int? {
     if (prevIds.isEmpty() || ids.isEmpty() || prevColumns != columns) return null
-    // The old first photo, if it's still there (photos were loaded above it), or else the
-    // new first photo in the old list (photos were dropped from the top).
-    val shiftedBy = ids.indexOf(prevIds[0]).takeIf { it >= 0 }?.let { -it } ?: prevIds.indexOf(ids[0]).takeIf { it >= 0 } ?: return null
-    return Math.floorMod(prevLead + shiftedBy, columns)
+    val (before, now) = firstShared(prevIds, ids) ?: return null
+    return Math.floorMod(prevLead + before - now, columns)
+}
+
+/** Where the first photo of [prevIds] that's still in [ids] was, and is. Not just either
+ * list's first photo: a finished upload replaces the top cell's id with the server's. */
+internal fun firstShared(
+    prevIds: List<String>,
+    ids: List<String>,
+): Pair<Int, Int>? {
+    // The first photo is nearly always the one, and costs no map.
+    prevIds.firstOrNull()?.let { first -> ids.indexOf(first).takeIf { it >= 0 } }?.let { return 0 to it }
+    val indexOf = HashMap<String, Int>(ids.size * 2)
+    ids.forEachIndexed { i, id -> indexOf[id] = i }
+    prevIds.forEachIndexed { i, id -> indexOf[id]?.let { return i to it } }
+    return null
 }
 
 /** Remembers the last list's lead for [carriedLead]. Updated from composition, in the same
@@ -231,10 +243,13 @@ internal class LeadTracker {
     fun leadFor(
         ids: List<String>,
         columns: Int,
+        // The grid is resting at the library's newest photo, and stays there: start the
+        // row afresh rather than leave blank cells before it (see [deviceChangeAtTop]).
+        atNewest: Boolean = false,
         fresh: () -> Int,
     ): Int {
         if (ids != this.ids || columns != this.columns) {
-            lead = carriedLead(this.ids, lead, this.columns, ids, columns) ?: fresh()
+            lead = if (atNewest) 0 else carriedLead(this.ids, lead, this.columns, ids, columns) ?: fresh()
             this.ids = ids
             this.columns = columns
         }
