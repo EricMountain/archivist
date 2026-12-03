@@ -744,6 +744,22 @@ the owner the same day.
 | 6 Timeline selection mode | done (device-checked on the unfiltered grid) | 2026-12-01. `ui/timeline/PhotoSelection.kt` (reducer), `ui/timeline/SelectionBar.kt` (`dragToSelect`, `rememberGridSelectionGestures`, `SelectionBar`, `SelectionBadge`), `TimelineViewModel.photoSelection`, `TimelineScreen` (tap toggles while selecting, bar replaces chip and `⋮`, Back clears, previews stop, cleared once the chooser has the files). Two bugs found by the UI test and fixed: the tap that ends a long press toggled the photo straight back off (now swallowed, reset at every down), and the grid's scroll took over the sweep (scrolling off while sweeping). **Verified:** `PhotoSelectionTest` 5/5; `SelectionUiTest` 2/2 on `pixel2api30`; on the 8a a long-press-drag selected 7 photos, a plain long press selected exactly one, and a tap outside selection mode still opened the detail. Not checked on a device: the filtered grid, the 100 cap, Back to clear, TalkBack. No auto-scroll while sweeping (by design, see android.md). |
 | 7 Docs and device verification | partial | 2026-12-01. Docs done: `android.md` ("Sharing originals" brought in line with the build), `privacy-policy.md` ("Sharing photos with another app"), `data-safety.md` (why it isn't "shared" on the form). Unit suite 902/902; `pixel2api30` instrumented suite 34 run, 0 failed (3 skipped, all pre-existing). **Open:** Signal, WhatsApp-as-document, and a Gmail draft sent the next morning (the 24 h case) need a real phone with those apps; a video shared with Remove location on (`Mp4BoxEditor` path) wasn't tried on a device. |
 
+## Photos not uploaded yet
+
+No plan document; design in `android.md` ("Photos not uploaded yet"). Written 2026-12-03 on
+branch `device-photos-in-timeline`.
+
+| Part | Status | Notes |
+| --- | --- | --- |
+| A Scan after unlock, missed finished uploads | done | `ArchivistApplication` rescans when `MasterKeyHolder` is set (`scanNow(replace = true)`); `PhotoRepository.syncFinishedUploads`. **Verified** on the Pixel_8a with the dev session: the cold-start `ScanWorker` ran while locked, returned SUCCESS and queued nothing; after the unlock a second one queued the photo and it uploaded. Out-of-order completion, failed fetch and trashed duplicate: `PhotoRepositoryTest`. |
+| B `device_photos` and its refresh | done | `DevicePhotoEntity.kt`, `DevicePhotoRepository.kt`, `MIGRATION_9_10`, `MediaStoreSource.listFiles(addedAfterEpochSec)`/`filesByUri`; `Scanner` uses the date filter. **Verified:** `DevicePhotoRepositoryTest`, `AppDatabaseMigrationTest`; on the 8a the real v9 database migrated with its 180 photos and 37 queue rows intact, and a photo and a video were indexed before unlock with uploads paused. |
+| C Merged paging, badge, viewer, swap | done | `TimelinePageQueries`, `DeviceThumb.kt`, `FollowDevicePhotos.kt`, `DevicePhotoScreen.kt`. **Verified** on the 8a: tiles, video still, image and video viewer, long-press selects nothing, swap in place with no gap or duplicate row. Found there and fixed: blank cells before the newest photo after the swap (`carriedLead` only recognised a shared first photo). |
+
+Unit suite 918/918. **Not verified:** the effect on startup time (the AVD was too loaded for a
+before/after comparison, and the old build can't be reinstalled over a v10 database without
+losing it); a real phone; API 28-29; a jump into the past with pending photos on a device; the
+instrumented suite (compiled, not run).
+
 ## Last audit
 
 2026-09-01 (later) — Claude (Sonnet 5). Continuing the same session, the user asked to

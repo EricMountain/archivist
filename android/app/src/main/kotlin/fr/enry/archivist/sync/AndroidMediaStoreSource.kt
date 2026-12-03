@@ -15,6 +15,23 @@ import javax.inject.Inject
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
+/** Ids per `IN (...)` list. */
+private const val ID_CHUNK = 500
+
+private val FILE_PROJECTION =
+    arrayOf(
+        MediaStore.Files.FileColumns._ID,
+        MediaStore.Files.FileColumns.BUCKET_ID,
+        MediaStore.Files.FileColumns.DISPLAY_NAME,
+        MediaStore.Files.FileColumns.SIZE,
+        MediaStore.Files.FileColumns.DATE_MODIFIED,
+        MediaStore.Files.FileColumns.DATE_ADDED,
+        MediaStore.MediaColumns.DATE_TAKEN,
+        MediaStore.Files.FileColumns.MIME_TYPE,
+        MediaStore.MediaColumns.WIDTH,
+        MediaStore.MediaColumns.HEIGHT,
+    )
+
 /** [MediaStoreSource] backed by the real `ContentResolver`. Images and video only —
  * `MediaStore.Files` also indexes documents/audio, which this app never backs up. */
 class AndroidMediaStoreSource
@@ -53,36 +70,55 @@ class AndroidMediaStoreSource
                 buckets.map { (id, nameAndCount) -> DeviceFolder(id, nameAndCount.first, nameAndCount.second) }
             }
 
-        override suspend fun listFiles(bucketId: String): List<DeviceMediaFile> =
+        override suspend fun listFiles(
+            bucketId: String,
+            addedAfterEpochSec: Long?,
+        ): List<DeviceMediaFile> {
+            val bucket = "$baseSelection AND ${MediaStore.Files.FileColumns.BUCKET_ID} = ?"
+            return if (addedAfterEpochSec == null) {
+                queryFiles(bucket, baseSelectionArgs + bucketId)
+            } else {
+                queryFiles("$bucket AND ${MediaStore.Files.FileColumns.DATE_ADDED} > $addedAfterEpochSec", baseSelectionArgs + bucketId)
+            }
+        }
+
+        override suspend fun filesByUri(contentUris: List<String>): List<DeviceMediaFile> =
+            contentUris.chunked(ID_CHUNK).flatMap { chunk ->
+                val ids = chunk.joinToString(",") { ContentUris.parseId(Uri.parse(it)).toString() }
+                queryFiles("$baseSelection AND ${MediaStore.Files.FileColumns._ID} IN ($ids)", baseSelectionArgs)
+            }
+
+        private suspend fun queryFiles(
+            selection: String,
+            selectionArgs: Array<String>,
+        ): List<DeviceMediaFile> =
             withContext(Dispatchers.IO) {
                 val result = mutableListOf<DeviceMediaFile>()
-                query(
-                    projection =
-                        arrayOf(
-                            MediaStore.Files.FileColumns._ID,
-                            MediaStore.Files.FileColumns.DISPLAY_NAME,
-                            MediaStore.Files.FileColumns.SIZE,
-                            MediaStore.Files.FileColumns.DATE_MODIFIED,
-                            MediaStore.Files.FileColumns.DATE_ADDED,
-                        ),
-                    selection = "$baseSelection AND ${MediaStore.Files.FileColumns.BUCKET_ID} = ?",
-                    selectionArgs = baseSelectionArgs + bucketId,
-                ) { cursor ->
+                query(FILE_PROJECTION, selection, selectionArgs) { cursor ->
                     val idCol = cursor.getColumnIndexOrThrow(MediaStore.Files.FileColumns._ID)
+                    val bucketCol = cursor.getColumnIndexOrThrow(MediaStore.Files.FileColumns.BUCKET_ID)
                     val nameCol = cursor.getColumnIndexOrThrow(MediaStore.Files.FileColumns.DISPLAY_NAME)
                     val sizeCol = cursor.getColumnIndexOrThrow(MediaStore.Files.FileColumns.SIZE)
                     val dateCol = cursor.getColumnIndexOrThrow(MediaStore.Files.FileColumns.DATE_MODIFIED)
                     val addedCol = cursor.getColumnIndexOrThrow(MediaStore.Files.FileColumns.DATE_ADDED)
+                    val takenCol = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.DATE_TAKEN)
+                    val mimeCol = cursor.getColumnIndexOrThrow(MediaStore.Files.FileColumns.MIME_TYPE)
+                    val widthCol = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.WIDTH)
+                    val heightCol = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.HEIGHT)
                     while (cursor.moveToNext()) {
                         val id = cursor.getLong(idCol)
                         result.add(
                             DeviceMediaFile(
                                 contentUri = ContentUris.withAppendedId(collection, id).toString(),
                                 displayName = cursor.getString(nameCol) ?: id.toString(),
-                                bucketId = bucketId,
+                                bucketId = cursor.getString(bucketCol) ?: continue,
                                 size = cursor.getLong(sizeCol),
                                 dateModified = cursor.getLong(dateCol),
                                 dateAdded = cursor.getLong(addedCol),
+                                dateTakenMs = if (cursor.isNull(takenCol)) null else cursor.getLong(takenCol),
+                                mime = cursor.getString(mimeCol),
+                                width = cursor.getInt(widthCol),
+                                height = cursor.getInt(heightCol),
                             ),
                         )
                     }

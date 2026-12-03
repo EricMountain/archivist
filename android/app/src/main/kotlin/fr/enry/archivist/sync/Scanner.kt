@@ -65,7 +65,7 @@ class Scanner
                 // granularity, so nothing added mid-scan can fall behind the cutoff.
                 val scanStartedAt = Instant.now().epochSecond - 1
                 var allHashed = true
-                for (file in mediaStoreSource.listFiles(folder.folderUri)) {
+                for (file in mediaStoreSource.listFiles(folder.folderUri, folder.skipBeforeEpochSec)) {
                     if (uploadQueueDao.getByLocalUri(file.contentUri) != null) continue
                     // Predates the folder's last pause -- not new, don't re-queue it.
                     if (folder.skipBeforeEpochSec?.let { file.dateAdded <= it } == true) continue

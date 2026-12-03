@@ -24,6 +24,7 @@ import fr.enry.archivist.data.repo.MasterKeyHolder
 import fr.enry.archivist.data.repo.PhotoRepository
 import fr.enry.archivist.data.repo.PlaceFilterRepository
 import fr.enry.archivist.data.repo.TimelineHistogram
+import fr.enry.archivist.data.repo.DevicePhotoRepository
 import fr.enry.archivist.data.repo.UploadEvents
 import fr.enry.archivist.ui.search.SelectionState
 import fr.enry.archivist.ui.search.selectionTreeFor
@@ -43,6 +44,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -168,7 +170,12 @@ class TimelineViewModelFilterTest {
     private fun viewModel(filterRepo: PlaceFilterRepository = filterRepository): TimelineViewModel {
         val keys = MasterKeyHolder().also { it.set(MasterKey.of(ByteArray(32) { 1 })) }
         val instanceStore = mock<InstanceStore>().also { whenever(it.current).thenReturn(flowOf(null)) }
-        return TimelineViewModel(photoRepository, filterRepo, keys, instanceStore, UploadEvents())
+        val devicePhotos =
+            mock<DevicePhotoRepository>().also {
+                whenever(it.pending()).thenReturn(flowOf(emptyList()))
+                whenever(it.changes()).thenReturn(emptyFlow())
+            }
+        return TimelineViewModel(photoRepository, filterRepo, keys, instanceStore, UploadEvents(), devicePhotos)
     }
 
     /** Collects both grids' flows, as the screen does. */

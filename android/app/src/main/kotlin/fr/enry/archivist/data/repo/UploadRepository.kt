@@ -411,6 +411,9 @@ class UploadRepository
 
             val created = response.created == true
             val resumed = response.resumed == true
+            // Only for an asset this upload brings into being: an attach's photoId is an
+            // asset that's already in the timeline in its own right.
+            if (created || resumed) uploadQueueDao.setPhotoId(row.id, photoId)
 
             val dek: ByteArray
             val effectiveChunkSize: Long
@@ -658,11 +661,15 @@ class UploadRepository
             uploadEvents.notifyUploadCompleted()
         }
 
+        /** [persist] writes the whole row, and [row] may predate the photoId
+         * [handleResponse] recorded. */
+        private suspend fun recordedPhotoId(row: UploadQueueEntity): String? = uploadQueueDao.getById(row.id)?.photoId ?: row.photoId
+
         private suspend fun recordAttempt(
             row: UploadQueueEntity,
             error: String,
         ): UploadOutcome {
-            persist(row.copy(attempts = row.attempts + 1, lastError = error))
+            persist(row.copy(photoId = recordedPhotoId(row), attempts = row.attempts + 1, lastError = error))
             return UploadOutcome.Retry
         }
 
@@ -670,7 +677,7 @@ class UploadRepository
             row: UploadQueueEntity,
             error: String,
         ): UploadOutcome {
-            persist(row.copy(state = UploadState.FAILED, attempts = row.attempts + 1, lastError = error))
+            persist(row.copy(photoId = recordedPhotoId(row), state = UploadState.FAILED, attempts = row.attempts + 1, lastError = error))
             return UploadOutcome.PermanentFailure(error)
         }
 

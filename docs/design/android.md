@@ -431,13 +431,40 @@ when a folder was toggled or rescanned in Settings). Three triggers, one worker
 a one-shot WorkManager request with a MediaStore content-URI trigger (images + video,
 10 s update delay / 60 s max so a burst is one scan), which re-arms itself after every
 run because content triggers fire once; an hourly periodic backstop for missed triggers
-(reboot, force-stop, a change mid-run); and a scan on process start and each
-`MainActivity.onStart`. All carry the upload network/charging/battery constraints, so a
+(reboot, force-stop, a change mid-run); and a scan on process start, on each
+`MainActivity.onStart`, and again when the master key is unlocked (the cold-start one runs
+before that, has no hash secret and finds nothing; it used to be the only one). All carry the upload network/charging/battery constraints, so a
 scan only runs when its uploads could. Skipped (but re-armed) while uploads are paused —
 resuming scans once — or without media permission. A force-stopped app gets no triggers
 until next opened.
 Encryption is CPU-heavy enough to be noticeable on
 battery, so "only while charging" should be genuinely offered rather than buried.
+
+### Photos not uploaded yet
+
+The timeline shows new photos on this phone before their upload finishes, or starts: while
+uploads are paused, waiting for Wi-Fi, or the app is still locked. Each has a small "not
+backed up yet" badge. So the grid can show photos that exist **only on this phone**.
+
+* **Finding them** (`DevicePhotoRepository.refresh`, on every `onStart` and whenever the
+  queue or folder selection changes): a MediaStore listing only. It reads no file and needs
+  no key or network. It runs off the main thread and nothing waits for it. It is separate
+  from `Scanner`, and decides nothing about uploading.
+* **Which ones:** files added to a selected folder *after it was selected* that aren't
+  archived, failed or cancelled. Older files are a backlog: after a reinstall most are
+  already archived, and with no hash yet they'd all show twice.
+* **Storage:** the Room table `device_photos`, never `photos`, which stays a contiguous
+  cache of server rows. `TimelinePageQueries` merges the two by `(takenAt, photoId)`, with
+  ids of the form `device:<uri>`. Rows outside the cached window are hidden.
+* **The swap:** exactly one of the two rows shows at any time. While an upload is in flight
+  the device row hides the server row `POST /uploads` created; once it's done the device row
+  stays until the server row is cached (`PhotoRepository.syncFinishedUploads`). That also
+  fetches a photo whose upload finished after a newer one's, by its own `takenAt`.
+* **At the top of the grid**, new device photos push in and the grid stays at the top.
+  Anywhere else nothing moves.
+* **Limits:** a tap opens a plain local viewer (`DevicePhotoScreen`). These photos can't be
+  selected, shared or deleted in the app, don't appear under a place filter, and can move
+  slightly on upload if EXIF time differs from MediaStore's. On API 28 videos show no still.
 
 ## Screens
 

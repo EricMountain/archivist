@@ -27,7 +27,7 @@ class TimelinePagingSourceTest {
     fun setUp() {
         db = buildTestDatabase()
         jumpCoordinator = TimelineJumpCoordinator()
-        source = TimelinePagingSource(db, db.photoDao(), jumpCoordinator)
+        source = TimelinePagingSource(db, jumpCoordinator)
     }
 
     @AfterEach

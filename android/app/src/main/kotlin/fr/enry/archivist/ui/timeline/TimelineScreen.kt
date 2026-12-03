@@ -79,6 +79,7 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -91,6 +92,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
+import fr.enry.archivist.R
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -105,11 +110,14 @@ import coil3.compose.AsyncImage
 import fr.enry.archivist.crypto.EncryptedThumbRef
 import fr.enry.archivist.data.local.db.PhotoEntity
 import fr.enry.archivist.data.local.db.TimelineKey
+import fr.enry.archivist.data.local.db.deviceUri
+import fr.enry.archivist.data.local.db.isDevicePhotoId
 import fr.enry.archivist.data.local.db.localDate
 import fr.enry.archivist.data.repo.TimelineBounds
 import fr.enry.archivist.data.repo.TimelineHistogram
 import fr.enry.archivist.ui.detail.DetailScreen
 import fr.enry.archivist.ui.detail.DetailSwipeSource
+import fr.enry.archivist.ui.detail.DevicePhotoScreen
 import fr.enry.archivist.ui.onboarding.EnrolmentScreen
 import fr.enry.archivist.ui.onboarding.EnrolmentUiState
 import fr.enry.archivist.ui.onboarding.EnrolmentViewModel
@@ -347,8 +355,10 @@ fun TimelineScreen(
         // Carried over from the previous list whenever the two share a photo (see
         // carriedLead); from the histogram only for a fresh window.
         val leadTracker = remember { LeadTracker() }
+        val ids = items.itemSnapshotList.items.map { it.photoId }
+        val staysAtNewest = rememberStaysAtNewest(gridState, ids)
         val lead =
-            leadTracker.leadFor(items.itemSnapshotList.items.map { it.photoId }, columns) {
+            leadTracker.leadFor(ids, columns, atNewest = staysAtNewest) {
                 leadingCells(items.itemCount, columns, ranks) { i -> items.peek(i)?.localDate() }
             }
 
@@ -455,6 +465,10 @@ fun TimelineScreen(
             )
         }
 
+        // After PinGridTo: a landing held at the present must give way too. Requested from
+        // composition, like it, so no frame shows the old position.
+        if (staysAtNewest) gridState.requestScrollToItem(0)
+
         // Plan step 2.12: which photo the detail screen is open on, if any. Plain local
         // state, not a nav-library back stack -- this app has none yet (see MainActivity's
         // own note), same pattern every other screen transition here already uses.
@@ -474,6 +488,11 @@ fun TimelineScreen(
         val searchViewModel: PlaceSearchViewModel = hiltViewModel()
 
         val openPhoto = selectedPhoto
+        val openDeviceUri = openPhoto?.deviceUri
+        if (openPhoto != null && openDeviceUri != null) {
+            DevicePhotoScreen(uri = openDeviceUri, mime = openPhoto.mime, onBack = { selectedPhoto = null }, modifier = padded)
+            return@PermissionOnboardingScreen
+        }
         if (openPhoto != null) {
             // A repair's own effect on the grid (re-settling on the repaired photo) is
             // handled independently of this navigation -- see
@@ -1144,7 +1163,8 @@ private fun TimelinePhotoGrid(
     val gestures =
         rememberGridSelectionGestures(
             gridState,
-            photoIdAt = { i -> if (i in 0 until items.itemCount) items.peek(i)?.photoId else null },
+            // A photo not uploaded yet can't be selected: sharing works on archived ones.
+            photoIdAt = { i -> if (i in 0 until items.itemCount) items.peek(i)?.photoId?.takeUnless(::isDevicePhotoId) else null },
             hooks = selectionHooks,
         )
 
@@ -1245,6 +1265,10 @@ internal fun PhotoCell(
     // Null outside selection mode; else whether this photo is selected (badge, shrink).
     selected: Boolean? = null,
 ) {
+    photo.deviceUri?.let { uri ->
+        DevicePhotoCell(uri, onClick)
+        return
+    }
     val chosen =
         photo.thumbs[GRID_THUMB_SIZE]?.let { GRID_THUMB_SIZE to it }
             ?: photo.thumbs.entries.minByOrNull { it.key }?.let { it.key to it.value }
@@ -1283,6 +1307,34 @@ internal fun PhotoCell(
             photo.previewRef(host)?.let { ref -> VideoPreview(ref, Modifier.matchParentSize(), cover = true) }
         }
         if (selected != null) SelectionBadge(selected)
+    }
+}
+
+/** A photo still only on this phone, with a badge saying so. */
+@Composable
+private fun DevicePhotoCell(
+    uri: String,
+    onClick: () -> Unit,
+) {
+    Box(Modifier.fillMaxWidth().aspectRatio(1f).background(MaterialTheme.colorScheme.surfaceVariant).clickable(onClick = onClick)) {
+        AsyncImage(
+            model = deviceThumbModel(uri),
+            contentDescription = null,
+            contentScale = ContentScale.Crop,
+            modifier = Modifier.matchParentSize(),
+        )
+        Icon(
+            painterResource(R.drawable.ic_not_uploaded),
+            contentDescription = stringResource(R.string.device_photo_not_uploaded),
+            tint = Color.White,
+            modifier =
+                Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(4.dp)
+                    .background(Color.Black.copy(alpha = 0.5f), CircleShape)
+                    .padding(3.dp)
+                    .size(14.dp),
+        )
     }
 }
 
