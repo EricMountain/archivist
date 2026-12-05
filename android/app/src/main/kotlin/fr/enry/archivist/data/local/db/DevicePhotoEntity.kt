@@ -151,6 +151,14 @@ interface DevicePhotoDao {
         upserts.forEach { upsertOne(it.photoId, it.localUri, it.takenAt, it.tzOffsetMin, it.mime, it.width, it.height) }
     }
 
+    /** The detail pager's halves of the merged timeline ([observeVisible] and
+     * [observePhotosNotInFlight]): same rows as the grid's pages, all of them, live. */
+    @Query("SELECT d.* FROM device_photos d WHERE $VISIBLE ORDER BY d.takenAt DESC, d.photoId DESC")
+    fun observeVisible(): Flow<List<DevicePhotoEntity>>
+
+    @Query("SELECT * FROM photos WHERE $NOT_IN_FLIGHT ORDER BY takenAt DESC, photoId DESC")
+    fun observePhotosNotInFlight(): Flow<List<PhotoEntity>>
+
     @Query("SELECT d.* FROM device_photos d WHERE $VISIBLE ORDER BY d.takenAt DESC, d.photoId DESC LIMIT :limit")
     suspend fun devicePageFromStart(limit: Int): List<DevicePhotoEntity>
 

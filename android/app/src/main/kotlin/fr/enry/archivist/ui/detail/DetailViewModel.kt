@@ -4,6 +4,7 @@ import android.content.IntentSender
 import dagger.hilt.android.lifecycle.HiltViewModel
 import fr.enry.archivist.data.local.InstanceStore
 import fr.enry.archivist.data.local.db.PhotoEntity
+import fr.enry.archivist.data.local.db.isDevicePhotoId
 import fr.enry.archivist.data.repo.DeleteMode
 import fr.enry.archivist.data.repo.DeleteOutcome
 import fr.enry.archivist.data.repo.DeleteRepository
@@ -242,7 +243,8 @@ class DetailViewModel
         /** No-op if already loading or loaded — the pager calls this on every settle,
          * including swiping back to a photo it's already fetched. */
         fun ensureDetail(photoId: String) {
-            if (_details.value.containsKey(photoId)) return
+            // Not uploaded yet: the server has no such asset.
+            if (isDevicePhotoId(photoId) || _details.value.containsKey(photoId)) return
             _details.update { it + (photoId to PhotoDetailUiState.Loading) }
             viewModelScope.launch {
                 val state =

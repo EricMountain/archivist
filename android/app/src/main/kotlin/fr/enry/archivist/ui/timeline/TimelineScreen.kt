@@ -117,7 +117,6 @@ import fr.enry.archivist.data.repo.TimelineBounds
 import fr.enry.archivist.data.repo.TimelineHistogram
 import fr.enry.archivist.ui.detail.DetailScreen
 import fr.enry.archivist.ui.detail.DetailSwipeSource
-import fr.enry.archivist.ui.detail.DevicePhotoScreen
 import fr.enry.archivist.ui.onboarding.EnrolmentScreen
 import fr.enry.archivist.ui.onboarding.EnrolmentUiState
 import fr.enry.archivist.ui.onboarding.EnrolmentViewModel
@@ -488,11 +487,6 @@ fun TimelineScreen(
         val searchViewModel: PlaceSearchViewModel = hiltViewModel()
 
         val openPhoto = selectedPhoto
-        val openDeviceUri = openPhoto?.deviceUri
-        if (openPhoto != null && openDeviceUri != null) {
-            DevicePhotoScreen(uri = openDeviceUri, mime = openPhoto.mime, onBack = { selectedPhoto = null }, modifier = padded)
-            return@PermissionOnboardingScreen
-        }
         if (openPhoto != null) {
             // A repair's own effect on the grid (re-settling on the repaired photo) is
             // handled independently of this navigation -- see

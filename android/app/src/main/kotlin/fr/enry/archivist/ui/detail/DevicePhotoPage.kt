@@ -1,15 +1,7 @@
 package fr.enry.archivist.ui.detail
 
-import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -17,7 +9,6 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
@@ -25,36 +16,30 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.MediaItem
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 import coil3.compose.AsyncImage
-import fr.enry.archivist.R
 import fr.enry.archivist.ui.preview.PauseWhenStopped
+import fr.enry.archivist.ui.timeline.deviceThumbModel
 
 /**
- * One photo or video that's still only on this phone (android.md, "Photos not uploaded
- * yet"). Separate from [DetailScreen], every action of which needs an archived asset. It
- * reads the file in place, so it keeps working if the upload finishes meanwhile.
+ * One page of [DetailScreen]'s pager for a photo or video that's still only on this phone
+ * (android.md, "Photos not uploaded yet"). It reads the file in place. Only the current
+ * page plays a video; the others show its MediaStore thumbnail, as the grid does.
  */
 @Composable
-fun DevicePhotoScreen(
+internal fun DevicePhotoPage(
     uri: String,
     mime: String,
-    onBack: () -> Unit,
-    modifier: Modifier = Modifier,
+    isCurrent: Boolean,
 ) {
-    BackHandler(onBack = onBack)
-    Column(modifier.fillMaxSize()) {
-        Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            TextButton(onClick = onBack) { Text(stringResource(R.string.device_photo_back)) }
-            Text(stringResource(R.string.device_photo_not_uploaded), style = MaterialTheme.typography.bodyMedium)
-        }
-        Box(Modifier.weight(1f).fillMaxWidth().clipToBounds()) {
-            if (mime.startsWith("video/")) DeviceVideo(uri) else ZoomableDeviceImage(uri)
+    Box(Modifier.fillMaxSize().clipToBounds()) {
+        when {
+            !mime.startsWith("video/") -> ZoomableDeviceImage(uri)
+            isCurrent -> DeviceVideo(uri)
+            else -> AsyncImage(model = deviceThumbModel(uri), contentDescription = null, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
         }
     }
 }
