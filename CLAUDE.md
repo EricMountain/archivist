@@ -22,6 +22,9 @@ in the Terraform or the app may hardcode a domain, account or region. See
 * `docs/design/crypto-format.md` — the wire format spec: object encryption, key
   wrapping, byte-range arithmetic, and the conformance vectors every client must pass.
   Authoritative over prose in `design.md` wherever the two describe bytes.
+* `docs/design/crypto-status.md` — dated snapshot of every algorithm in use (app, infra,
+  CI, vendors), rated against post-quantum guidance, with prioritized gaps. Doubles as
+  the CBOM: update it whenever a crypto choice changes.
 * `docs/design/sample-data.md` — worked example of ~8 assets as actual DynamoDB rows,
   plus every access pattern as a real query against those rows.
 * `docs/design/android.md` — design and tech stack for **Archivist**, the Android
