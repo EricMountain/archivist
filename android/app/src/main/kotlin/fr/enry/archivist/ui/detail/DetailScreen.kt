@@ -56,6 +56,7 @@ import androidx.compose.ui.input.pointer.PointerInputScope
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -63,11 +64,13 @@ import androidx.exifinterface.media.ExifInterface
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
+import fr.enry.archivist.R
 import fr.enry.archivist.crypto.EncryptedThumbRef
 import fr.enry.archivist.share.ShareRequest
 import fr.enry.archivist.ui.preview.VideoPreview
 import fr.enry.archivist.ui.preview.previewRef
 import fr.enry.archivist.data.local.db.PhotoEntity
+import fr.enry.archivist.data.local.db.deviceUri
 import fr.enry.archivist.data.repo.PhotoDetail
 import fr.enry.archivist.data.repo.RenditionSummary
 import fr.enry.archivist.data.repo.RotateDirection
@@ -190,6 +193,10 @@ fun DetailScreen(
     }
     val currentPhoto = pagerPhotos.getOrNull(pagerState.currentPage.coerceIn(0, pagerPhotos.lastIndex))
     val currentDetail = currentPhoto?.let { photo -> (details[photo.photoId] as? PhotoDetailUiState.Loaded)?.detail }
+    // Not uploaded yet: nothing on the server to share or delete, and no detail to load,
+    // so every menu action is off (the detail-gated ones already are: [currentDetail] is
+    // never loaded for it).
+    val currentIsArchived = currentPhoto != null && currentPhoto.deviceUri == null
 
     LaunchedEffect(pagerState.currentPage, pagerPhotos.size) {
         pagerPhotos.getOrNull(pagerState.currentPage)?.let { viewModel.ensureDetail(it.photoId) }
@@ -311,7 +318,7 @@ fun DetailScreen(
                         // Needs only the id; the share dialog fetches the detail itself.
                         DropdownMenuItem(
                             text = { Text("Share") },
-                            enabled = currentPhoto != null,
+                            enabled = currentIsArchived,
                             onClick = {
                                 showMenu = false
                                 currentPhoto?.let { shareViewModel.start(listOf(ShareRequest(it.photoId))) }
@@ -353,7 +360,7 @@ fun DetailScreen(
                         }
                         DropdownMenuItem(
                             text = { Text("Delete") },
-                            enabled = deleteState !is DeleteUiState.InProgress,
+                            enabled = currentIsArchived && deleteState !is DeleteUiState.InProgress,
                             onClick = {
                                 showMenu = false
                                 showDeleteDialog = true
@@ -475,7 +482,7 @@ fun DetailScreen(
                     modifier = Modifier.weight(1f).fillMaxHeight(),
                     key = { pagerPhotos[it].photoId },
                 ) { page ->
-                    ZoomableThumb(photo = pagerPhotos[page], host = host, playPreview = pagerState.currentPage == page)
+                    PagerPage(photo = pagerPhotos[page], host = host, isCurrent = pagerState.currentPage == page)
                 }
 
                 currentPhoto?.let { photo ->
@@ -495,7 +502,7 @@ fun DetailScreen(
                 modifier = Modifier.weight(1f).fillMaxWidth(),
                 key = { pagerPhotos[it].photoId },
             ) { page ->
-                ZoomableThumb(photo = pagerPhotos[page], host = host, playPreview = pagerState.currentPage == page)
+                PagerPage(photo = pagerPhotos[page], host = host, isCurrent = pagerState.currentPage == page)
             }
 
             currentPhoto?.let { photo ->
@@ -531,7 +538,7 @@ fun DetailScreen(
         }
     }
 
-    if (showDeleteDialog && currentPhoto != null) {
+    if (showDeleteDialog && currentPhoto != null && currentIsArchived) {
         DeleteDialog(
             onDismiss = { showDeleteDialog = false },
             onConfirm = { mode ->
@@ -558,6 +565,22 @@ fun DetailScreen(
             detail = currentDetail,
             onDismiss = { showDetailsDialog = false },
         )
+    }
+}
+
+/** A pager page: the archived photo's thumbnail, or, for one not uploaded yet, the file
+ * on this phone ([DevicePhotoPage]). */
+@Composable
+private fun PagerPage(
+    photo: PhotoEntity,
+    host: String?,
+    isCurrent: Boolean,
+) {
+    val uri = photo.deviceUri
+    if (uri != null) {
+        DevicePhotoPage(uri = uri, mime = photo.mime, isCurrent = isCurrent)
+    } else {
+        ZoomableThumb(photo = photo, host = host, playPreview = isCurrent)
     }
 }
 
@@ -677,8 +700,12 @@ private fun MetadataPanel(
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         when (state) {
-            null, PhotoDetailUiState.Loading ->
+            null, PhotoDetailUiState.Loading -> {
                 Text(formatDate(photo.takenAt, photo.tzOffsetMin, approximate = false))
+                if (photo.deviceUri != null) {
+                    Text(stringResource(R.string.device_photo_not_uploaded), style = MaterialTheme.typography.bodySmall)
+                }
+            }
 
             is PhotoDetailUiState.Error ->
                 Text("Couldn't load full details: ${state.message}", style = MaterialTheme.typography.bodySmall)

@@ -406,4 +406,33 @@ class PhotoRepositoryTest {
 
             assertEquals(TimelineKey(device.takenAt, device.photoId), repository.jumpTo(null)?.landing)
         }
+
+    /** The detail pager swipes over what the grid shows: a photo still only on the phone
+     * sits between its neighbours, and stands in for its own in-flight server row. */
+    @Test
+    fun `observeTimeline merges device photos in timeline order, minus in-flight server rows`() =
+        runTest {
+            db.photoDao().upsertAll(
+                listOf(
+                    cached("newer", "2024-01-03T00:00:00.000Z"),
+                    cached("inflight", "2024-01-02T12:00:00.000Z"),
+                    cached("oldest", "2024-01-01T00:00:00.000Z"),
+                ),
+            )
+            val waiting = "content://media/waiting"
+            val uploading = "content://media/uploading"
+            db.uploadQueueDao().insert(queueRow(uploading, UploadState.UPLOADING, "inflight", "2024-01-02T12:00:00.000Z"))
+            db.devicePhotoDao().apply(
+                listOf(
+                    DevicePhotoEntity(devicePhotoId(waiting), waiting, "2024-01-02T00:00:00.000Z", 0, "image/jpeg", 1, 1),
+                    DevicePhotoEntity(devicePhotoId(uploading), uploading, "2024-01-02T12:00:00.000Z", 0, "image/jpeg", 1, 1),
+                ),
+                emptyList(),
+            )
+
+            assertEquals(
+                listOf("newer", devicePhotoId(uploading), devicePhotoId(waiting), "oldest"),
+                repository.observeTimeline().first().map { it.photoId },
+            )
+        }
 }

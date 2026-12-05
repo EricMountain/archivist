@@ -15,6 +15,7 @@ import fr.enry.archivist.data.local.db.TimelineKey
 import fr.enry.archivist.data.local.db.UploadState
 import fr.enry.archivist.data.local.db.localDate
 import fr.enry.archivist.data.local.db.PhotoEntity
+import fr.enry.archivist.data.local.db.toPhotoEntity
 import fr.enry.archivist.data.remote.ArchivistApiFactory
 import java.time.Instant
 import java.time.LocalDate
@@ -23,6 +24,7 @@ import java.time.format.DateTimeFormatter
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.sync.Mutex
@@ -245,8 +247,18 @@ class PhotoRepository
          * for the detail screen's swipe-between-photos — index navigation over
          * `LazyPagingItems` doesn't compose cleanly with `HorizontalPager` once headers
          * are mixed in (see `TimelineScreen`'s grid), so the detail screen paginates
-         * over this list directly instead. Same source, same order, just not chunked. */
-        fun observeTimeline(): Flow<List<PhotoEntity>> = db.photoDao().observeTimeline()
+         * over this list directly instead. Same source, same order, just not chunked.
+         *
+         * Includes the device rows the grid shows (`device_photos`, minus the server rows
+         * they stand in for), so swiping passes through photos not uploaded yet too. */
+        fun observeTimeline(): Flow<List<PhotoEntity>> =
+            combine(db.devicePhotoDao().observePhotosNotInFlight(), db.devicePhotoDao().observeVisible()) { photos, devices ->
+                if (devices.isEmpty()) {
+                    photos
+                } else {
+                    (photos + devices.map { it.toPhotoEntity() }).sortedWith(TIMELINE_ORDER)
+                }
+            }
 
         private val syncMutex = Mutex()
         private val sessionStart = ISO_MILLIS_UTC.format(Instant.now())
@@ -364,3 +376,8 @@ class PhotoRepository
             }
         }
     }
+
+/** Newest first, `photoId` breaking ties: the SQL `ORDER BY takenAt DESC, photoId DESC`
+ * (SQLite's binary collation agrees with [String.compareTo] on these ASCII keys). */
+private val TIMELINE_ORDER: Comparator<PhotoEntity> =
+    compareByDescending<PhotoEntity> { it.takenAt }.thenByDescending { it.photoId }

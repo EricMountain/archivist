@@ -462,8 +462,10 @@ backed up yet" badge. So the grid can show photos that exist **only on this phon
   fetches a photo whose upload finished after a newer one's, by its own `takenAt`.
 * **At the top of the grid**, new device photos push in and the grid stays at the top.
   Anywhere else nothing moves.
-* **Limits:** a tap opens a plain local viewer (`DevicePhotoScreen`). These photos can't be
-  selected, shared or deleted in the app, don't appear under a place filter, and can move
+* **Viewing:** a tap opens the detail pager like any photo, reading the file in place
+  (`DevicePhotoPage`), and swiping passes through these photos and archived ones alike, in
+  timeline order. Its menu actions are all disabled and the summary says "Not backed up yet".
+* **Limits:** these photos can't be selected, shared or deleted in the app, don't appear under a place filter, and can move
   slightly on upload if EXIF time differs from MediaStore's. On API 28 videos show no still.
 
 ## Screens
@@ -556,7 +558,7 @@ backed up yet" badge. So the grid can show photos that exist **only on this phon
   session**, showing its real place, so the photo doesn't vanish from under the detail
   pager; setting the filter again drops it.
   **Swipe scope:** opened from the timeline, the pager swipes over the cached timeline
-  (all of `photos`). Opened from the filtered timeline, it swipes over the filter's
+  (all of `photos`, plus the not-yet-uploaded device photos the grid shows). Opened from the filtered timeline, it swipes over the filter's
   loaded photos only, live from the stream cache, and reaching the last loaded photo
   loads the filter's next page, as scrolling the grid would. Back returns to the filtered
   grid at the same position. Edits made in the detail (date, rotate, repair, location,

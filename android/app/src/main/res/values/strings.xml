@@ -23,5 +23,4 @@
     <string name="needs_unlock_notification_text">Open Archivist to resume uploading</string>
     <!-- Timeline photos that are still only on this phone. -->
     <string name="device_photo_not_uploaded">Not backed up yet</string>
-    <string name="device_photo_back">Back</string>
 </resources>
