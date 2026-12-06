@@ -103,7 +103,7 @@ used to encrypt more than 2^32 objects.
 
 ## Object encryption
 
-Four kinds of object are encrypted, all with the asset's DEK:
+Five kinds of object are encrypted, all with the asset's DEK:
 
 | Object | Where the ciphertext lives | Mode |
 | --- | --- | --- |
@@ -111,6 +111,7 @@ Four kinds of object are encrypted, all with the asset's DEK:
 | Thumbnail | S3, `thumbs[size].bucket` / `.key` on `#META` | always whole-object |
 | Video preview | S3, `preview.bucket` / `.key` on `#META` (video assets only) | always whole-object |
 | EXIF blob | `exifEnc` on `#META`, inline | always whole-object |
+| Note | `noteEnc` on `#META`, inline, copied to the `N#` search row | always whole-object, padded (see "Notes") |
 
 ### Choosing a mode
 
@@ -142,6 +143,7 @@ objectRef =  "r:" <renditionId>     a rendition
           |  "t:" <size>            a thumbnail, size as decimal longest edge
           |  "p"                    the video preview clip (one per asset, no qualifier)
           |  "x"                    the EXIF blob
+          |  "n"                    the note (one per asset, no qualifier)
 ```
 
 UTF-8, no trailing newline. For v1 the version field is the literal `1`. Examples:
@@ -151,6 +153,7 @@ archivist:1:01K5A2Q8ZCV1D9KXM3BQNR7T2F:r:01K5A2Q8ZCW4MB7XKQNV2HTRF3
 archivist:1:01K5A2Q8ZCV1D9KXM3BQNR7T2F:t:1024
 archivist:1:01K5A2Q8ZCV1D9KXM3BQNR7T2F:p
 archivist:1:01K5A2Q8ZCV1D9KXM3BQNR7T2F:x
+archivist:1:01K5A2Q8ZCV1D9KXM3BQNR7T2F:n
 ```
 
 ULIDs are Crockford base32 and thumbnail sizes are digits, so no field can contain the
@@ -161,6 +164,25 @@ That is the point: an object moved to another asset, a thumbnail relabelled as a
 different size, or a v2 object fed to a v1 decrypter all fail authentication rather than
 producing plausible bytes. Reconstructing it wrongly is a hard failure, which is the
 failure mode you want.
+
+### Notes
+
+A note is encrypted in mode A with object ref `n`, and a fresh IV on every write: an
+edited note is a new encryption, never an update of the old one. Before encrypting, the
+plaintext is padded so the ciphertext shows its length only to the nearest 32 bytes:
+
+```text
+text      = the note, Unicode NFC, UTF-8, at most 2,000 code points
+padded    = text || 0x80 || 0x00 * k        smallest k ≥ 0 making len(padded) % 32 == 0
+noteEnc   = AES-256-GCM(DEK, noteIv, padded, aad = "archivist:1:<photoId>:n")
+```
+
+That's ISO/IEC 7816-4 padding, which always adds at least one byte, so an empty-looking
+remainder is unambiguous. A decrypter strips trailing `0x00` bytes and then exactly one
+`0x80`, and rejects the note if there's no `0x80` or the result isn't valid UTF-8. An
+empty note is never stored: clearing a note removes `noteEnc`. Ciphertext length is
+`len(padded) + 16`: at least 48 bytes, at most 8,048 (8,000 UTF-8 bytes, padded to
+8,032).
 
 ### Mode A — whole-object
 
@@ -611,6 +633,10 @@ What remains is genuinely undecided rather than contradictory, and is tracked in
 StrongBox-vs-software question that plan step 2.4a's real-device run raised for
 EC-P256 key generation specifically, which is still open even though the ECDH-vs-RSA
 question this section used to track is now resolved (see "Master key wrapping" above).
+
+**A note conformance vector is still to add**: a known DEK, IV, `photoId` and a
+note containing a multi-byte character, with its padded plaintext and exact ciphertext.
+To add before any client implements notes.
 
 One item lives only here, because nothing outside this document depends on it:
 
