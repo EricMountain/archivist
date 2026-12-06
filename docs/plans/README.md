@@ -12,6 +12,7 @@ Ordered, implementable plans. Work through them in sequence.
 | [timeline-place-filter.md](timeline-place-filter.md) | Place search moves into the `⋮` menu and filters the main timeline live, in place: multi-select suggestions, one-tap clear, chip hides while scrolling, load-as-you-scroll over merged facet streams, partial rail. Replaces geolocation step 8's search screen. No server change. Owner's answers recorded 2026-11-17 |
 | [geo-packs.md](geo-packs.md) | Follow-up to geolocation: OpenStreetMap region packs, built by the operator and served by the instance, for commune, village, hamlet, protected-area and natural-feature labels. Decisions G1–G6 confirmed 2026-11-19 |
 | [share-originals.md](share-originals.md) | Select photos in the timeline (or one in detail) and send their original files through the system share sheet, location removed by default. No server change. Decisions S1–S6 confirmed 2026-12-01 |
+| [notes.md](notes.md) | A free-text note per photo, encrypted with the asset's DEK, edited from the detail screen and searched on the device: note matches join the timeline filter as one more stream. Written 2026-12-06 |
 
 **[STATUS.md](STATUS.md) tracks progress against both, step by step.** Read it before
 starting work here; update it in the same change when you finish. It is the source of

@@ -42,6 +42,8 @@ data "aws_iam_policy_document" "api_lambda" {
     sid = "MediaTable"
     actions = [
       "dynamodb:GetItem",
+      # POST /photos/batch (note search): one BatchGetItem on #META per page.
+      "dynamodb:BatchGetItem",
       "dynamodb:Query",
       "dynamodb:PutItem",
       "dynamodb:UpdateItem",

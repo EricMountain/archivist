@@ -198,6 +198,32 @@ interface ArchivistApi {
         @Body body: PutLocationRequest,
     ): Response<PutLocationResponse>
 
+    /** `GET /notes` in api.md (notes plan step 4): the owner's note search copy, one page
+     * at a time. The first page is conditional like [getPlaces] (`"nt-<version>"`); later
+     * pages pass [cursor] (the previous page's `next`) and no [ifNoneMatch]. */
+    @GET
+    suspend fun getNotes(
+        @Url url: String,
+        @Header("If-None-Match") ifNoneMatch: String?,
+        @Query("cursor") cursor: String? = null,
+    ): Response<NotesPageResponse>
+
+    /** `PUT /photos/{photoId}/note`: sets the encrypted note, or clears it with
+     * `note: null`. A plain 409 means [PutNoteRequest.ifRev] is stale: reload the photo. */
+    @PUT
+    suspend fun putPhotoNote(
+        @Url url: String,
+        @Body body: PutNoteRequest,
+    ): Response<PutNoteResponse>
+
+    /** `POST /photos/batch`: up to 100 live photos by id, in `GET /photos`' item shape;
+     * trashed and unknown ids come back in `missing`. How note search fills its grid. */
+    @POST
+    suspend fun postPhotosBatch(
+        @Url url: String,
+        @Body body: PhotosBatchRequest,
+    ): PhotosBatchResponse
+
     /** `GET /facets/{type}/{value}` in api.md — the photos carrying one facet value,
      * newest first, [cursor]-paginated like [getPhotos]. Place search calls it with
      * `COUNTRY`/`REGION`/`PLACE` and a `cc`/region id/geonameid (geolocation plan
@@ -479,6 +505,49 @@ data class PutLocationRequest(
     val exifIv: String? = null,
 )
 
+/** A note as the server stores it: base64 ciphertext and IV (crypto-format.md "Notes"). */
+@Serializable
+data class NoteCipherDto(val enc: String, val iv: String)
+
+/** `PUT /photos/{photoId}/note`'s body. [note] has no default, so it is always sent, as
+ * JSON `null` to clear (the server requires the key). [ifRev] is the `noteRev` read, 0
+ * when the photo had no note. */
+@Serializable
+data class PutNoteRequest(val note: NoteCipherDto?, val ifRev: Int)
+
+@Serializable
+data class PutNoteResponse(val noteRev: Int)
+
+/** One row of `GET /notes`: a live photo's encrypted note, with what decrypts it and
+ * what orders it. */
+@Serializable
+data class NoteRowDto(
+    val photoId: String,
+    val takenAt: String,
+    val tzOffsetMin: Int,
+    val enc: String,
+    val iv: String,
+    val encDek: String,
+    val encKeyId: String,
+)
+
+@Serializable
+data class NotesPageResponse(
+    val notes: List<NoteRowDto> = emptyList(),
+    val total: Int = 0,
+    val version: Long = 0,
+    val next: String? = null,
+)
+
+@Serializable
+data class PhotosBatchRequest(val photoIds: List<String>)
+
+@Serializable
+data class PhotosBatchResponse(
+    val items: List<TimelineEntryDto> = emptyList(),
+    val missing: List<String> = emptyList(),
+)
+
 /** `PUT /photos/{photoId}/location`'s answer: the place as stored, or null. */
 @Serializable
 data class PutLocationResponse(val place: PlaceDto? = null)
@@ -624,6 +693,11 @@ data class PhotoMetaDto(
     val exifIv: String? = null,
     /** `#META.place` (design.md "Location"); absent for photos with no location. */
     val place: PlaceDto? = null,
+    /** The encrypted note (design.md "Notes"): absent when there is none. */
+    val noteEnc: String? = null,
+    val noteIv: String? = null,
+    /** Absent until the first note write; 0 is what `PUT …/note` takes then. */
+    val noteRev: Int = 0,
 )
 
 /** The subset of `RenditionItem` (`src/core/items.ts`) plan step 2.12 needs, plus

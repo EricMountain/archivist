@@ -389,6 +389,47 @@
       },
       "expect": "fail",
       "note": "cipher is case 24's, unmodified; aad names it as a 256px thumbnail"
+    },
+    {
+      "case": 26,
+      "id": "26-note",
+      "mode": "note",
+      "dek": "e76ea88bdcf7484c93dd49d4c82f713b121a5f43e8098677b542edbd62df5f08",
+      "iv": "004af059efb89c0923f9a9d0",
+      "aad": "archivist:1:01K5A2Q8ZCV1D9KXM3BQNR7T2F:n",
+      "paddedHex": "436f7573696e73272077656464696e6720e2809420c3a9676c697365205361696e742dc3897469656e6e652c204a756e65203139393820f09f8e898000000000",
+      "text": "Cousins' wedding \u2014 \u00e9glise Saint-\u00c9tienne, June 1998 \ud83c\udf89",
+      "files": {
+        "cipher": "26-note.cipher"
+      },
+      "expect": "decrypt",
+      "note": "decrypt to paddedHex exactly, then unpad to text"
+    },
+    {
+      "case": 27,
+      "id": "27-note-as-exif",
+      "mode": "note",
+      "dek": "e76ea88bdcf7484c93dd49d4c82f713b121a5f43e8098677b542edbd62df5f08",
+      "iv": "004af059efb89c0923f9a9d0",
+      "aad": "archivist:1:01K5A2Q8ZCV1D9KXM3BQNR7T2F:x",
+      "files": {
+        "cipher": "27-note-as-exif.cipher"
+      },
+      "expect": "fail",
+      "note": "cipher is case 26's, unmodified; aad names it as the EXIF blob"
+    },
+    {
+      "case": 28,
+      "id": "28-note-no-padding-marker",
+      "mode": "note",
+      "dek": "e76ea88bdcf7484c93dd49d4c82f713b121a5f43e8098677b542edbd62df5f08",
+      "iv": "347d2ac2a25b779f3ff9991f",
+      "aad": "archivist:1:01K5A2Q8ZCV1D9KXM3BQNR7T2F:n",
+      "files": {
+        "cipher": "28-note-no-padding-marker.cipher"
+      },
+      "expect": "fail",
+      "note": "authenticates; unpadding must reject (no 0x80 before the trailing zeros)"
     }
   ]
 }

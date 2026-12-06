@@ -39,6 +39,9 @@ Archivist transmits, **only to the server address you enter**:
   create
 - The full technical metadata block from your camera (EXIF), **encrypted** — this is
   where the exact GPS coordinates live, if your camera recorded them
+- Notes you write on a photo, **encrypted** on your device. To search them, the app
+  downloads your notes, still encrypted, and decrypts them only in the app's memory;
+  the search text you type never leaves your device
 - The approximate place each photo was taken — country, region and town — worked out on
   your device from the photo's own GPS data. If your server offers detailed map data for
   the area, also the village or neighbourhood, hamlet, park or natural feature nearby,
@@ -104,12 +107,15 @@ and model and lens, folder and file names, search labels, album names and favour
 the approximate place (country, region, town) a photo was taken, and a keyed fingerprint
 of each file used to avoid duplicates.
 
-**Encrypted:** the photos and videos themselves, their previews, and the raw camera
-metadata block including the exact GPS coordinates.
+**Encrypted:** the photos and videos themselves, their previews, the raw camera
+metadata block including the exact GPS coordinates, and the notes you write on photos.
+Your server can see which photos have a note, roughly how long each note is (it is
+padded to the next 32 bytes), and when it was changed, but not what it says.
 
 In practice, that means a folder named "Hospital appointments" is readable, a photo
 labelled "wedding" is readable, and so is the fact that it was taken in Kyoto, while the
-photograph itself, and the exact spot it was taken, are not.
+photograph itself, the exact spot it was taken, and a note such as "Mum's last
+birthday" are not.
 
 ## We cannot recover your data
 

@@ -55,6 +55,7 @@ class DetailViewModelLocationTest {
             takenAtRepository = mock<TakenAtRepository>(),
             rotateRepository = mock<RotateRepository>(),
             locationUpdateRepository = locationRepo,
+            noteRepository = mock<fr.enry.archivist.data.repo.NoteRepository>(),
             placeFilterRepository = mock<PlaceFilterRepository>(),
             instanceStore = instanceStore,
             context = mock<Context>(),

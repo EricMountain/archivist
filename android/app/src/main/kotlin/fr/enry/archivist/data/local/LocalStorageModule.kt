@@ -132,6 +132,7 @@ object LocalStorageModule {
                 fr.enry.archivist.data.local.db.MIGRATION_7_8,
                 fr.enry.archivist.data.local.db.MIGRATION_8_9,
                 fr.enry.archivist.data.local.db.MIGRATION_9_10,
+                fr.enry.archivist.data.local.db.MIGRATION_10_11,
             )
             .fallbackToDestructiveMigration(dropAllTables = true)
             .build()

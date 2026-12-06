@@ -557,6 +557,16 @@ backed up yet" badge. So the grid can show photos that exist **only on this phon
   that place's name, and one that has left it **stays in the filter for the rest of the
   session**, showing its real place, so the photo doesn't vanish from under the detail
   pager; setting the filter again drops it.
+  **Note** (docs/plans/notes.md step 5): under the location row, the photo's note, or an
+  "Add a note" button. Tapping either, or `⋮` → "Add note" / "Edit note", opens
+  `EditNoteDialog`: a multi-line field with a code-point counter, Save disabled past
+  2,000 characters or with nothing changed, and "Clear note" when one exists. The note
+  is decrypted from `GET /photos/{photoId}` with the DEK the detail already unwraps; one
+  that won't decrypt says so and can't be edited, so it is never overwritten blind.
+  Saving encrypts on the device (`NoteCodec`, crypto-format.md "Notes") and `PUT`s with
+  `ifRev`; a 409 refetches the detail, so the other device's note shows, and the status
+  line says it changed elsewhere. A saved note is searchable at once: `NoteRepository`
+  patches its own cached row.
   **Swipe scope:** opened from the timeline, the pager swipes over the cached timeline
   (all of `photos`, plus the not-yet-uploaded device photos the grid shows). Opened from the filtered timeline, it swipes over the filter's
   loaded photos only, live from the stream cache, and reaching the last loaded photo
@@ -636,6 +646,25 @@ backed up yet" badge. So the grid can show photos that exist **only on this phon
   when a later page fails. **Offline**, suggestions still work from the cached vocabulary
   and streams already cached this session show what they have; a new place is the error
   state. There's no fallback to `photos`, which is a window and can't answer a region.
+
+  **Notes** (docs/plans/notes.md): a second field, "Search notes", sits under "Search
+  places" in the card (tapping it opens C with it focused). A note matches when every
+  word of the field appears in it, folded the way place names are, in any order; the line
+  under the field says how many photos match ("3 photos with a matching note", "No notes
+  match", or "Unlock the app to search notes"). Notes alone filter to their matches (chip
+  "notes: harb · 3"). With a place search too, **both apply**: only the matching photos
+  in a selected place (chip "Kyoto · notes: harb", no count, as it would only be an upper
+  bound; the grid's empty state "No photos in these places have a matching note."). Both
+  fields must clear the 2-character floor to apply live. Notes come from `GET /notes`, cached in
+  Room as ciphertext (`note_rows`, revalidated with its `ETag` whenever the overlay
+  opens) and decrypted into an **in-memory index only** while the master key is held.
+  The matches are the filter's one stream (`NOTE`, value `<scope>#<folded query>`, the
+  scope being the selected places' `TYPE:id` keys, empty for none), paged from the local
+  match list newest first by `(takenAt, photoId)`, each page of 60 read with `POST
+  /photos/batch`. A scoped page keeps the items whose place has one of the scope's
+  `COUNTRY`/`REGION`/`PLACE` values (every named level counts, as in the server's facets),
+  reading on until a page keeps something or the matches run out. A photo trashed
+  elsewhere comes back in `missing` and isn't shown.
 
   Other facets (labels, cameras, years), excluding a sub-place, and saved or persistent
   filters are not built.

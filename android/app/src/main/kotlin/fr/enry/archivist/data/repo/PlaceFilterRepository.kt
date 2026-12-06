@@ -21,6 +21,7 @@ import fr.enry.archivist.data.remote.ArchivistApiFactory
 import fr.enry.archivist.data.remote.FacetEntryDto
 import fr.enry.archivist.data.remote.FacetPageResponse
 import fr.enry.archivist.data.remote.PlaceDto
+import fr.enry.archivist.data.remote.TimelineEntryDto
 import java.io.IOException
 import java.time.Instant
 import java.time.LocalDate
@@ -79,14 +80,93 @@ data class FacetStreamSpec(
 ) {
     val key: String get() = "$facetType#$value"
 
-    /** Which row wins when a photo is in two selected streams: the more specific one. */
+    /** Which row wins when a photo is in two selected streams: the more specific one. A
+     * note match loses to any place, whose row names the place the user picked. */
     val specificity: Int
         get() =
             when (facetType) {
                 "PLACE" -> 2
                 "REGION" -> 1
+                NOTE_STREAM_TYPE -> -1
                 else -> 0
             }
+}
+
+/** The facet type of the note-match stream (notes plan N3). Not a server facet: its pages
+ * come from the local note index, through [NoteStreamFetcher]. */
+const val NOTE_STREAM_TYPE = "NOTE"
+
+/** One page of a note stream: live photos in `GET /photos`' shape, and the cursor of the
+ * next page, null at the end. */
+data class NoteStreamPage(
+    val items: List<TimelineEntryDto>,
+    val cursor: String?,
+)
+
+/** A note stream's page: the matches of the stream's [value] (`<scope>#<folded query>`,
+ * see [fr.enry.archivist.ui.search.NoteFilter.toStreamSpec]) older than [cursor], from at
+ * most [limit] candidates. A seam for tests; the app's is [IndexNoteStreamFetcher]. */
+fun interface NoteStreamFetcher {
+    suspend fun fetch(
+        value: String,
+        cursor: String?,
+        limit: Int,
+    ): NoteStreamPage
+}
+
+/** Whether a photo at [place] is inside [scope] (`COUNTRY:<cc>`, `REGION:<id>`,
+ * `PLACE:<id>`), the way the server's facets file it: a `PLACE` for every named level. */
+internal fun placeInScope(
+    place: PlaceDto?,
+    scope: Set<String>,
+): Boolean {
+    if (place == null) return false
+    val keys =
+        buildList {
+            add("COUNTRY:${place.cc}")
+            place.region?.let { add("REGION:${it.id}") }
+            listOfNotNull(place.locality, place.sub, place.spot, place.feature).forEach { add("PLACE:${it.id}") }
+            place.areas?.forEach { add("PLACE:${it.id}") }
+        }
+    return keys.any { it in scope }
+}
+
+/**
+ * Note matches as a stream (notes plan N3): the local index's matches for the query,
+ * newest first, keyset-paged by `takenAt#photoId` so an index that changes between pages
+ * neither repeats nor skips a match, each page resolved by `POST /photos/batch`. A trashed
+ * or unknown id (a stale local row) comes back in `missing` and simply isn't a row.
+ *
+ * With a scope (a place search beside the note search, N4), only the photos in one of
+ * its places are rows: the place comes back with each batch item, so the check needs no
+ * other read. A page can then hold fewer rows than candidates, or none; the cursor still
+ * moves past all of them.
+ */
+class IndexNoteStreamFetcher(
+    private val notes: NoteRepository,
+) : NoteStreamFetcher {
+    override suspend fun fetch(
+        value: String,
+        cursor: String?,
+        limit: Int,
+    ): NoteStreamPage {
+        val scope = value.substringBefore('#').split(',').filter { it.isNotEmpty() }.toSet().ifEmpty { null }
+        val matches = notes.matches(value.substringAfter('#'))
+        val after = cursor?.let { TimelineKey(it.substringBefore('#'), it.substringAfter('#')) }
+        var remaining = if (after == null) matches else matches.filter { KEY_ORDER.compare(TimelineKey(it.takenAt, it.photoId), after) < 0 }
+        // A scoped page can keep none of its candidates; read on until one is kept or the
+        // matches run out, so a page is never empty but for the last (an empty page with a
+        // cursor would leave the stream without a watermark).
+        while (true) {
+            val page = remaining.take(limit)
+            if (page.isEmpty()) return NoteStreamPage(emptyList(), null)
+            val items = notes.batch(page.map { it.photoId }).items.filter { scope == null || placeInScope(it.place, scope) }
+            remaining = remaining.drop(page.size)
+            val last = page.last()
+            val next = if (remaining.isNotEmpty()) "${last.takenAt}#${last.photoId}" else null
+            if (items.isNotEmpty() || next == null) return NoteStreamPage(items, next)
+        }
+    }
 }
 
 /** `GET /facets/{type}/{value}`, one page. A seam for tests; the app's goes through
@@ -154,13 +234,20 @@ class PlaceFilterRepository internal constructor(
     private val db: AppDatabase,
     private val fetcher: FacetPageFetcher,
     private val scope: CoroutineScope,
+    private val noteFetcher: NoteStreamFetcher = NoteStreamFetcher { _, _, _ -> NoteStreamPage(emptyList(), null) },
 ) {
     @Inject
     constructor(
         db: AppDatabase,
         instanceStore: InstanceStore,
         archivistApiFactory: ArchivistApiFactory,
-    ) : this(db, ApiFacetPageFetcher(instanceStore, archivistApiFactory), CoroutineScope(SupervisorJob() + Dispatchers.IO))
+        noteRepository: NoteRepository,
+    ) : this(
+        db,
+        ApiFacetPageFetcher(instanceStore, archivistApiFactory),
+        CoroutineScope(SupervisorJob() + Dispatchers.IO),
+        IndexNoteStreamFetcher(noteRepository),
+    )
 
     private val dao = db.facetStreamDao()
     private val permits = Semaphore(MAX_FACET_FETCHES_IN_FLIGHT)
@@ -478,8 +565,14 @@ class PlaceFilterRepository internal constructor(
     private suspend fun fetchPage(spec: FacetStreamSpec) {
         val stream = dao.stream(spec.key)
         if (stream?.done == true) return
-        val page = fetcher.fetch(spec.facetType, spec.value, stream?.cursor, FACET_STREAM_PAGE_SIZE)
-        val rows = page.items.map { it.toRow(spec) }
+        val (rows, nextCursor) =
+            if (spec.facetType == NOTE_STREAM_TYPE) {
+                val page = noteFetcher.fetch(spec.value, stream?.cursor, FACET_STREAM_PAGE_SIZE)
+                page.items.map { it.toNoteRow(spec) } to page.cursor
+            } else {
+                val page = fetcher.fetch(spec.facetType, spec.value, stream?.cursor, FACET_STREAM_PAGE_SIZE)
+                page.items.map { it.toRow(spec) } to page.cursor
+            }
         val oldest = rows.minWithOrNull(compareBy({ it.takenAt }, { it.photoId }))
         db.useWriterConnection { transactor ->
             transactor.withTransaction(Transactor.SQLiteTransactionType.IMMEDIATE) {
@@ -487,10 +580,10 @@ class PlaceFilterRepository internal constructor(
                 dao.upsertStream(
                     FacetStreamEntity(
                         streamKey = spec.key,
-                        cursor = page.cursor,
+                        cursor = nextCursor,
                         oldestTakenAt = oldest?.takenAt ?: stream?.oldestTakenAt,
                         oldestPhotoId = oldest?.photoId ?: stream?.oldestPhotoId,
-                        done = page.cursor == null,
+                        done = nextCursor == null,
                         fetchedAt = ISO_MILLIS_UTC.format(Instant.now()),
                     ),
                 )
@@ -604,6 +697,31 @@ internal suspend fun writeEditedPhoto(
         photoDao.upsertAll(listOf(photo))
     }
     placeFilter.patchPhoto(photo)
+}
+
+/** A note match as a cached stream row. Unlike a place stream's, it carries the photo's
+ * own place (flattened like `photos`: the town, else the region), so its date bubble
+ * still names somewhere. */
+internal fun TimelineEntryDto.toNoteRow(spec: FacetStreamSpec): FacetStreamRowEntity {
+    val e = toEntity()
+    return FacetStreamRowEntity(
+        streamKey = spec.key,
+        photoId = e.photoId,
+        takenAt = e.takenAt,
+        tzOffsetMin = e.tzOffsetMin,
+        mime = e.mime,
+        width = e.width,
+        height = e.height,
+        status = e.status,
+        thumbs = e.thumbs,
+        encDek = e.encDek,
+        encKeyId = e.encKeyId,
+        placeCc = e.placeCc,
+        placeName = e.placeName,
+        placeKey = e.placeKey,
+        specificity = spec.specificity,
+        localDay = e.localDate().toString(),
+    )
 }
 
 /** A facet entry as a cached stream row, with [spec]'s place (F12). */

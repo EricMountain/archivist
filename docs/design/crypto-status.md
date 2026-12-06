@@ -59,6 +59,7 @@ Ratings: ✅ target · 🟡 interim · 🟠 at risk · 🔴 broken / deadline-br
 | **Cognito IDP endpoint** (`cognito-idp.<region>.amazonaws.com`) | KEX / sig | *Live*: TLS 1.3 **X25519 only; a hybrid-only offer fails the handshake.** Chain RSA-2048 (`Amazon RSA 2048 M04` ← Root CA 1 ← Starfield G2) | Cognito | called from `CognitoAuthClient.kt`; `tools/import-from-local/api_client.py:164-202` | 🟠 | Carries plaintext passwords (`PREFERRED_CHALLENGE=PASSWORD`) and refresh tokens. Vendor-blocked. |
 | S3 regional endpoint (presigned PUT) | KEX | *Live*: **X25519MLKEM768**, chain RSA-2048 (`Amazon RSA 2048 M01` ← Root CA 1) | S3 | `src/core/s3.ts:53,68` | ✅ | Carries ciphertext only. |
 | Object encryption, whole-object | enc | AES-256-GCM, 96-bit random IV, 128-bit tag, AAD bound | JCA `AES/GCM/NoPadding`; Py `cryptography==50.0.0` | `android/core/crypto/.../WholeObjectCipher.kt:17-25`; `tools/import-from-local/crypto_format.py:97` | ✅ | |
+| Photo notes (added 2026-12-06) | enc | AES-256-GCM whole-object under the asset's DEK, AAD `archivist:1:<photoId>:n`, plaintext padded to 32-byte blocks to blur length | JCA `AES/GCM/NoPadding` | `android/core/crypto/.../NoteCodec.kt`; vectors 26-28 | ✅ | Decrypted only into memory for search; no new algorithm. |
 | Object encryption, streaming | enc + KDF | Tink AES256_GCM_HKDF_1MB (HKDF-SHA256) | `tink-android 1.24.0`; Py `tink==1.16.1` | `StreamingCipher.kt`; `android/gradle/libs.versions.toml:13`; `crypto_format.py:121-142` | ✅ / 🟡 | HKDF-SHA256 is interim under CNSA 2.0. With 256-bit inputs it is not a quantum concern. |
 | DEK / hash-secret wrapping | key wrap | AES-KW (RFC 3394), 256-bit KEK | BouncyCastle `bcprov-jdk18on 1.87` | `AesKw.kt:8-19`; `EnvelopeCrypto.kt:16`; `libs.versions.toml:14` | ✅ | |
 | **Master key, Android device route** | KEX | ECDH-ES P-256 (ephemeral × **long-lived static Keystore key**) → HKDF-SHA256 → AES-KW; 300 s auth window | AndroidKeyStore + JCA | `EcdhEs.kt:36-89`; `DeviceKeystore.kt:68-73,125` | 🟠 | Long-lived 256-bit ECC outside any hybrid. The static public key is not stored server-side; the W# item carries only `epk` (`src/lambda/api/routes/keys.ts:53-57`). Only this device wraps to it (`EnrolmentRepository.kt:224,364`). |
@@ -89,7 +90,7 @@ mTLS, SAML, and any standalone ML-KEM/ML-DSA.
 
 **Data lifetime:**
 
-- **Photos and EXIF (including GPS):** decades. This is the top HNDL priority.
+- **Photos, EXIF (including GPS) and photo notes:** decades. This is the top HNDL priority.
 - **Plaintext place names and capture times:** a location history, also decades. It is
   protected only by TLS in transit and by AWS at rest.
 - **Passwords:** until changed.

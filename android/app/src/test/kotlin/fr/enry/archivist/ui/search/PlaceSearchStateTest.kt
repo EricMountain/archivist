@@ -172,7 +172,7 @@ class PlaceSearchViewModelTest {
         fun `reopening keeps the query and ticks, a reset starts over, and a revalidated vocabulary keeps the ticks`() =
             runTest(dispatcher) {
                 cache.value = vocabulary
-                val vm = PlaceSearchViewModel(repo)
+                val vm = PlaceSearchViewModel(repo, noNotes())
                 advanceUntilIdle()
                 vm.onQueryChange("paris")
                 vm.toggle("PLACE#2")
@@ -189,4 +189,11 @@ class PlaceSearchViewModelTest {
                 assertEquals("", vm.selection.value.query)
                 assertNull(vm.selection.value.toFilter())
             }
+    }
+
+/** A [fr.enry.archivist.data.repo.NoteRepository] with no notes, for the place-only tests. */
+private fun noNotes(): fr.enry.archivist.data.repo.NoteRepository =
+    org.mockito.kotlin.mock {
+        on { index } doReturn kotlinx.coroutines.flow.MutableStateFlow(fr.enry.archivist.data.repo.NoteIndex.LOCKED)
+        on { matches(org.mockito.kotlin.any()) } doReturn emptyList()
     }

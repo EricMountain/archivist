@@ -32,7 +32,10 @@ processor: it hosts the data and does nothing else with it.
 ## What is stored here
 
 **Encrypted, and unreadable by the operator:** your photos and videos, their previews,
-and the raw camera metadata block including any exact GPS coordinates.
+the raw camera metadata block including any exact GPS coordinates, and the notes you
+write on photos. The operator can see which photos have a note, its approximate length
+and when it was last changed, but not its text. Searching your notes happens on your
+device; what you search for is never sent here.
 
 **Readable by the operator**, because search and browsing need it:
 

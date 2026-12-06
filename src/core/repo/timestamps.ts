@@ -10,6 +10,7 @@ import { ddb, tableName } from "../db";
 import { mediaPk, metaSk, sortKey } from "../keys";
 import { getAssetPartition } from "./media";
 import { histogramMove } from "./histogram";
+import { noteGuard, noteRowRetime } from "./notes";
 
 export interface CorrectTakenAtInput {
   ownerId: string;
@@ -42,13 +43,16 @@ export async function correctTakenAt(input: CorrectTakenAtInput): Promise<void> 
         UpdateExpression:
           "SET takenAt = :takenAt, tzOffsetMin = :tzOffsetMin, takenAtSrc = :takenAtSrc, " +
           "tzSrc = :tzSrc, timelineSk = :timelineSk",
-        ConditionExpression: "attribute_exists(pk)",
+        // The note guard: a live photo's N# row is retimed by what was read, so a note
+        // written or cleared in between makes this a 409 rather than a stray row.
+        ConditionExpression: `attribute_exists(pk) AND ${noteGuard(meta).condition}`,
         ExpressionAttributeValues: {
           ":takenAt": takenAt,
           ":tzOffsetMin": tzOffsetMin,
           ":takenAtSrc": "manual",
           ":tzSrc": "manual",
           ":timelineSk": newTimelineSk,
+          ...noteGuard(meta).values,
         },
       },
     },
@@ -71,11 +75,12 @@ export async function correctTakenAt(input: CorrectTakenAtInput): Promise<void> 
 
   if (!meta.deletedAt) {
     items.push(...histogramMove(ownerId, { takenAt: meta.takenAt, tzOffsetMin: meta.tzOffsetMin }, { takenAt, tzOffsetMin }));
+    items.push(...noteRowRetime(ownerId, photoId, meta, takenAt, tzOffsetMin));
   }
 
   try {
     await ddb().send(new TransactWriteCommand({ TransactItems: items }));
   } catch (err) {
-    throw cancelledWriteError(err, "asset was purged in the meantime") ?? err;
+    throw cancelledWriteError(err, "asset was purged or its note changed in the meantime; retry") ?? err;
   }
 }

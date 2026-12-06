@@ -733,9 +733,10 @@ No backfill is needed, since no notes exist before the feature. A
 ### Searching
 
 1. **Sync.** `GET /notes` returns the partition, paginated, with `ETag: "nt-<version>"`.
-   A 304 on the first page means nothing changed. The client unwraps each `encDek`,
-   decrypts, and keeps the folded text locally, in app-private storage beside the rest
-   of its cache.
+   A 304 on the first page means nothing changed. The client caches the rows as
+   returned (ciphertext), and keeps the decrypted, folded text **in memory only**,
+   rebuilt from the cached rows while the master key is unlocked and dropped when it is
+   cleared. No decrypted note is written to disk.
 2. **Match.** Fold the query and every note the way place search does (NFKD, strip
    accents, lowercase). Split the query on whitespace. A note matches if it contains
    every token as a substring. One word behaves exactly like place search, and "beach
@@ -751,12 +752,15 @@ search has the full list of matches before any read, so a batch read per 100 pho
 enough, and it keeps the partition small. It also leaves thumbnail repair, rotation and
 byte replacement one fewer copy to update.
 
-**In the app**, notes and places share one search field. A note match appears in the
-timeline filter overlay as one more entry, "Notes containing "harb" · 3", ticked by
-default like the place matches, and the filter shows the union. The overlay details
-belong in an Android plan.
+**In the app**, notes have their own search field, "Search notes", under "Search
+places" (the owner's choice, 2026-12-06, replacing a first build where both shared one
+field and note matches were one more ticked entry among the places). With both filled,
+**both apply**: the photos with a matching note that are also in a selected place. The
+places narrow the note matches on the device, from the place each `POST /photos/batch`
+item carries (a photo is in a place if any of its `COUNTRY`/`REGION`/`PLACE` facet
+values is), so the server needs no new query. The overlay details are in `android.md`.
 
-### Endpoints (not yet built; `api.md` gains them when they are)
+### Endpoints (see `api.md`)
 
 | Method & path | Body / response |
 | --- | --- |
@@ -2505,11 +2509,12 @@ see "Manually correcting `takenAt`" above, which is exactly this.
      the whole located library. That is intended, but it rewrites every located photo's
      facets in one run.
 
-8. **Notes: follow-ups (open, 2026-12-05).** Designed in "Notes", not yet built:
-   * (a) **Plaintext or encrypted.** The design encrypts notes. Plaintext would
-     let the server validate their contents and include them in any later server-side
-     search, but it puts the owner's only free text outside the perimeter, and no query
-     needs it. To confirm before building.
+8. **Notes: follow-ups (open, 2026-12-05).** Built from `docs/plans/notes.md`:
+   * (a) **Plaintext or encrypted. Resolved 2026-12-06: encrypted**, as designed (the
+     owner asked for the design to be built as written). Plaintext would have let the
+     server validate their contents and include them in any later server-side search,
+     but it puts the owner's only free text outside the perimeter, and no query needs
+     it.
    * (b) **Delta sync.** `GET /notes` re-sends everything when anything changes. If
      a library ever holds tens of thousands of notes, add `?since=<version>`, with
      `N#` rows deleted on trash kept as tombstones.
@@ -2517,6 +2522,5 @@ see "Manually correcting `takenAt`" above, which is exactly this.
      rather than a `PUT` afterwards. Worth it only if an import tool that carries them
      is written.
 
-   On implementation: add the endpoints to `api.md`, and update `docs/play/` (both
-   privacy policies and the Data Safety form: a new kind of user content, encrypted
-   client-side) and `crypto-status.md` (one more AES-GCM use under the DEK).
+   Done with the implementation: the endpoints are in `api.md`; `docs/play/` (both
+   privacy policies and the Data Safety form) and `crypto-status.md` cover notes.

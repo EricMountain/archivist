@@ -603,6 +603,9 @@ Required cases:
 | 23 | ECDH-ES+AES-KW unwrap: fixed static + ephemeral P-256 keypairs, checked from both agreement directions | exact bytes |
 | 24 | Whole-object video preview, `objectRef` `p` | decrypt |
 | 25 | Case 24's ciphertext, unmodified, presented as the 256px thumbnail (`t:256`) | **fail** |
+| 26 | Note, `objectRef` `n`, with multi-byte characters: decrypt to the padded plaintext, then unpad to the text | decrypt, exact text |
+| 27 | Case 26's ciphertext presented as EXIF (`x`) | **fail** |
+| 28 | A note encrypted without the `0x80` padding marker | decrypt, then **reject** on unpad |
 
 Cases 7 and 9 are the boundary cases that decide the "no empty trailing segment"
 question. Case 20 must use a transposition whose character values differ by something
@@ -614,9 +617,9 @@ work — it checks both `ECDH(staticPrivate, ephemeralPublic)` and
 
 Case 25 is why a preview has its own `objectRef` instead of reusing `t:<size>`: a
 preview relabelled as a still (or a still as a preview) must fail authentication rather
-than decrypt to something plausible. Cases 24-25 were added after the original 23 and
+than decrypt to something plausible. Cases 24-28 were added after the original 23 and
 are the only ones whose fixtures `tools/gen-vectors/generate.py` will reproduce
-byte-for-byte on regeneration; the streaming and RSA fixtures use random salts/padding,
+byte-for-byte on regeneration (26-28 come from `tools/gen-vectors/notes.py`); the streaming and RSA fixtures use random salts/padding,
 so regenerating the whole set rewrites them. Add new cases to the manifest rather than
 re-running the generator over the committed files.
 
@@ -633,10 +636,6 @@ What remains is genuinely undecided rather than contradictory, and is tracked in
 StrongBox-vs-software question that plan step 2.4a's real-device run raised for
 EC-P256 key generation specifically, which is still open even though the ECDH-vs-RSA
 question this section used to track is now resolved (see "Master key wrapping" above).
-
-**A note conformance vector is still to add**: a known DEK, IV, `photoId` and a
-note containing a multi-byte character, with its padded plaintext and exact ciphertext.
-To add before any client implements notes.
 
 One item lives only here, because nothing outside this document depends on it:
 

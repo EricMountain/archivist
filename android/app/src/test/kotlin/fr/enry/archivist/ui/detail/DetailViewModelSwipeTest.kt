@@ -121,6 +121,7 @@ class DetailViewModelSwipeTest {
             takenAtRepository = mock<TakenAtRepository>(),
             rotateRepository = mock<RotateRepository>(),
             locationUpdateRepository = mock<LocationUpdateRepository>(),
+            noteRepository = mock<fr.enry.archivist.data.repo.NoteRepository>(),
             placeFilterRepository = placeFilter,
             instanceStore = instanceStore,
             context = mock<Context>(),

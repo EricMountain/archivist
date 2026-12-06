@@ -2,6 +2,7 @@ package fr.enry.archivist.ui.search
 
 import fr.enry.archivist.data.remote.PlacesResponse
 import fr.enry.archivist.data.repo.FacetStreamSpec
+import fr.enry.archivist.data.repo.NOTE_STREAM_TYPE
 import fr.enry.archivist.domain.PlaceFold
 import fr.enry.archivist.ui.detail.countryName
 import java.util.Locale
@@ -234,8 +235,20 @@ data class SelectionState(
     val quickPicks: Set<String> = emptySet(),
     val tree: SelectionTree = SelectionTree.EMPTY,
     val touched: Boolean = false,
+    /** The "Search notes" field (notes plan N4), separate from the place [query]. */
+    val noteQuery: String = "",
+    /** How many photos' notes match [noteQuery], before any place narrows them. */
+    val noteCount: Int = 0,
 ) {
     private val foldedQuery: String by lazy { PlaceFold.fold(query) }
+
+    private val foldedNoteQuery: String by lazy { PlaceFold.fold(noteQuery) }
+
+    /** Whether the notes field holds a search. */
+    val hasNoteQuery: Boolean get() = foldedNoteQuery.isNotEmpty()
+
+    /** Whether the place side filters anything: a query, or ticked quick picks. */
+    val placesActive: Boolean get() = !isEmptyQuery || maximal.isNotEmpty()
 
     /** Blank after folding: the quick-picks mode. */
     val isEmptyQuery: Boolean get() = foldedQuery.isEmpty()
@@ -256,8 +269,19 @@ data class SelectionState(
     /** The ticked entries with no ticked ancestor, in rank order: one facet stream each. */
     val maximal: List<PlaceSuggestion> by lazy { tree.shown.filter { directlyTicked(it.key) && it.key !in implied } }
 
-    /** Σ `n` over [maximal]: exact, since maximal entries are disjoint (F4). */
-    val photoCount: Int by lazy { maximal.sumOf { it.n } }
+    /** Σ `n` over [maximal] (exact, since maximal entries are disjoint, F4); with a note
+     * search, its match count, which the places then narrow: [photoCountExact] says
+     * whether that happened, leaving the count an upper bound. */
+    val photoCount: Int by lazy {
+        when {
+            !hasNoteQuery -> maximal.sumOf { it.n }
+            !placesActive -> noteCount
+            else -> minOf(noteCount, maximal.sumOf { it.n })
+        }
+    }
+
+    /** False when places narrow a note search: [photoCount] is then only an upper bound. */
+    val photoCountExact: Boolean get() = !(hasNoteQuery && placesActive)
 
     /**
      * Whether this state may become the active filter after the debounce (F6): at least
@@ -266,7 +290,10 @@ data class SelectionState(
      * (or to the quick picks). Below the floor the suggestions still update, but the
      * previous filter stands.
      */
-    val liveApplicable: Boolean get() = touched || isEmptyQuery || foldedQuery.length >= LIVE_APPLY_MIN_CHARS
+    val liveApplicable: Boolean
+        get() =
+            (touched || isEmptyQuery || foldedQuery.length >= LIVE_APPLY_MIN_CHARS) &&
+                (!hasNoteQuery || foldedNoteQuery.length >= LIVE_APPLY_MIN_CHARS)
 
     /** Whether [key]'s checkbox can be toggled: an implied entry can't (F4). */
     fun isEnabled(key: String): Boolean = key !in implied
@@ -305,22 +332,52 @@ data class SelectionState(
         query: String,
         tree: SelectionTree,
     ): SelectionState {
-        val next = SelectionState(query, excluded, quickPicks, tree, touched = false)
+        val next = SelectionState(query, excluded, quickPicks, tree, touched = false, noteQuery = noteQuery, noteCount = noteCount)
         return if (next.isEmptyQuery && isEmptyQuery) next else next.copy(quickPicks = emptySet())
     }
 
     /**
-     * The filter this state stands for, or null for **no filter**: an empty query with
+     * The filter this state stands for, or null for **no filter**: empty fields with
      * nothing ticked (F7). A non-empty query whose selection is empty (nothing matched, or
      * everything unticked) is **an active filter with no places**: the timeline shows
      * nothing rather than falling back to everything (coordinator amendment, 2026-11-17).
+     *
+     * A note search and the places **both** apply (notes plan N4): the photos with a
+     * matching note that are also in a selected place. With the place side idle, the note
+     * matches alone.
      */
     fun toFilter(): PlaceFilter? =
-        if (isEmptyQuery && maximal.isEmpty()) {
+        if (!placesActive && !hasNoteQuery) {
             null
         } else {
-            PlaceFilter(query = query.trim(), places = maximal, photoCount = photoCount)
+            PlaceFilter(
+                query = query.trim(),
+                places = maximal,
+                photoCount = photoCount,
+                notes =
+                    if (hasNoteQuery) {
+                        NoteFilter(
+                            foldedQuery = foldedNoteQuery,
+                            query = noteQuery.trim(),
+                            n = noteCount,
+                            scope = if (placesActive) maximal.map { it.scopeKey }.toSet() else null,
+                        )
+                    } else {
+                        null
+                    },
+                photoCountExact = photoCountExact,
+            )
         }
+
+    /** A keystroke in the notes field: its new text and how many photos' notes match it.
+     * Like a place keystroke, not a tick. */
+    fun withNoteQuery(
+        noteQuery: String,
+        count: Int,
+    ): SelectionState = copy(noteQuery = noteQuery, noteCount = if (PlaceFold.fold(noteQuery).isEmpty()) 0 else count, touched = false)
+
+    /** The same note search, re-counted (notes synced, edited or unlocked). */
+    fun withNoteCount(count: Int): SelectionState = copy(noteCount = if (hasNoteQuery) count else 0)
 
     private fun Set<String>.toggled(key: String) = if (key in this) this - key else this + key
 
@@ -342,16 +399,55 @@ data class PlaceFilter(
     val query: String,
     val places: List<PlaceSuggestion>,
     val photoCount: Int,
+    /** The note search, which the places (if any) narrow (notes plan N3, N4). */
+    val notes: NoteFilter? = null,
+    /** False when [photoCount] is only an upper bound (a note search narrowed by places). */
+    val photoCountExact: Boolean = true,
 ) {
     /** The facet streams, as a set: two filters with the same streams page the same
      * rows, whatever their query. */
-    val streamKeys: Set<String> get() = places.map { it.key }.toSet()
+    val streamKeys: Set<String> get() = streams.map { it.key }.toSet()
 
-    val isEmptySelection: Boolean get() = places.isEmpty()
+    /** Nothing can match: no places selected, or a note search nothing matches. */
+    val isEmptySelection: Boolean get() = streams.isEmpty()
 
-    /** One facet stream per place, for [fr.enry.archivist.data.repo.PlaceFilterRepository]. */
-    val streams: List<FacetStreamSpec> get() = places.map { it.toStreamSpec() }
+    /** One facet stream per place; with a note search, instead, the one `NOTE` stream,
+     * scoped to the places, for [fr.enry.archivist.data.repo.PlaceFilterRepository]. */
+    val streams: List<FacetStreamSpec>
+        get() =
+            when {
+                notes == null -> places.map { it.toStreamSpec() }
+                notes.n == 0 || notes.scope?.isEmpty() == true -> emptyList()
+                else -> listOf(notes.toStreamSpec())
+            }
 }
+
+/** This place as a note-search scope key: its facet type and value, `COUNTRY:JP`. */
+val PlaceSuggestion.scopeKey: String get() = "${level.facetType}:$facetValue"
+
+/**
+ * A note search as part of a filter: [foldedQuery] matched against the decrypted notes,
+ * [n] photos before any place narrows them, and [scope], the selected places' scope keys
+ * a photo must be in ([scopeKey]), or null for no place constraint.
+ */
+data class NoteFilter(
+    val foldedQuery: String,
+    val query: String,
+    val n: Int,
+    val scope: Set<String>? = null,
+) {
+    /** A `NOTE` stream, paged from the local note index (notes plan N3). Its value is
+     * `<scope>#<folded query>`, the scope keys sorted and comma-joined (empty for none),
+     * the user's text last. Its rows carry their own photo's place, so the spec has none. */
+    fun toStreamSpec(): FacetStreamSpec =
+        FacetStreamSpec(NOTE_STREAM_TYPE, noteStreamValue(scope, foldedQuery), cc = null, placeName = null, placeKey = null)
+}
+
+/** A `NOTE` stream's value: see [NoteFilter.toStreamSpec]. */
+fun noteStreamValue(
+    scope: Set<String>?,
+    foldedQuery: String,
+): String = "${scope.orEmpty().sorted().joinToString(",")}#$foldedQuery"
 
 /** This place as a facet stream, carrying the place columns its rows show (F12): a town
  * its name and id, a region its name and id, a country neither. */

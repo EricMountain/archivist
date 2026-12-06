@@ -74,6 +74,7 @@ class ConformanceVectorTest {
                 "hkdf-passkey" -> runHkdfPasskey(case)
                 "byte-range" -> runByteRange(case)
                 "ecdh-es" -> runEcdhEs(case)
+                "note" -> runNote(case)
                 else -> fail("unknown vector mode: ${case.getString("mode")}")
             }
         }
@@ -93,6 +94,27 @@ class ConformanceVectorTest {
                 assertArrayEquals(id, expected, actual)
             }
             "fail" -> assertThrows(id) { WholeObjectCipher.decrypt(dek, iv, aad, cipher) }
+            else -> fail("case $id: unknown expect")
+        }
+    }
+
+    /** Cases 26-28 (crypto-format.md "Notes"): decrypt to the padded bytes, then unpad to
+     * the text; a relabelled note fails authentication; a missing marker fails unpadding. */
+    private fun runNote(case: JSONObject) {
+        val id = case.getString("id")
+        val dek = hex(case.getString("dek"))
+        val iv = hex(case.getString("iv"))
+        val aad = case.getString("aad").toByteArray(Charsets.UTF_8)
+        val cipher = file(case.getJSONObject("files").getString("cipher"))
+
+        when (case.getString("expect")) {
+            "decrypt" -> {
+                val padded = WholeObjectCipher.decrypt(dek, iv, aad, cipher)
+                assertArrayEquals(id, hex(case.getString("paddedHex")), padded)
+                assertEquals(id, case.getString("text"), NoteCodec.unpad(padded))
+                assertArrayEquals(id, padded, NoteCodec.pad(case.getString("text")))
+            }
+            "fail" -> assertThrows(id) { NoteCodec.unpad(WholeObjectCipher.decrypt(dek, iv, aad, cipher)) }
             else -> fail("case $id: unknown expect")
         }
     }

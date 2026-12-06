@@ -33,7 +33,7 @@ infrastructure, and AWS is a processor.
 | Question | Answer |
 | --- | --- |
 | Does your app collect or share any of the required user data types? | **Yes** — transmitted to the user's own server |
-| Is all user data collected by your app encrypted in transit? | **Yes** — HTTPS throughout; image bytes and raw EXIF are additionally encrypted client-side before upload |
+| Is all user data collected by your app encrypted in transit? | **Yes** — HTTPS throughout; image bytes, raw EXIF and photo notes are additionally encrypted client-side before upload |
 | Do you provide a way for users to request their data be deleted? | **Yes** — in-app account deletion, plus the required web URL (`docs/play/delete-account.md`); the data lives on the user's own server |
 
 ## Data types
@@ -50,6 +50,7 @@ as a processor for that deployment rather than as a third party.
 | **Photos and videos → Videos** | Yes | App functionality | Required |
 | **Location → Approximate location** | Yes | App functionality | Optional |
 | **Location → Precise location** | Yes | App functionality | Optional |
+| **App activity → Other user-generated content** | Yes | App functionality | Optional (photo notes) |
 | **App activity → Other actions** | No | — | — |
 | **App info and performance → Crash logs** | No | — | — |
 | **App info and performance → Diagnostics** | No | — | — |
@@ -104,6 +105,13 @@ wrong: the data does leave the device.
 
 Say so in the privacy policy and the store listing instead, where there's room for it.
 "Encrypted in transit" is the closest the form gets, and it's answered yes.
+
+### Photo notes — user-generated content, encrypted
+
+A user can write a free-text note on a photo. It's declared as "Other user-generated
+content", collected and optional, for the same reason photos are declared: it leaves the
+device, even though only as ciphertext under the photo's own key. Search over notes runs
+on the device, against notes decrypted in memory, so no query text is transmitted.
 
 ### Sharing photos to another app — not "shared" on the form
 
