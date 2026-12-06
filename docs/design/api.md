@@ -93,6 +93,9 @@ authorization model in one sentence.
 | `GET /facets/{type}/{value}` | Assets matching one facet value, paginated. | Owner |
 | `GET /places` | The owner's place vocabulary (design.md pattern 16): every country, region and named place (town or commune, village, hamlet, protected area, natural feature) with live photos, each with its count and display names, zero-count entries filtered out. Response `{countries: [{cc, n}], regions: [{id, name, cc, n}], localities: [{id, name, regionName?, cc, kind?, within?, n}], total, version}` (`regionName` absent for a town with no region; `kind` is `locality`, `sub`, `spot`, `area` or `feature`, absent on rows written before region packs, meaning `locality`; `within` is the locality's name for `sub`/`spot`/`feature` rows; `localities` keeps its name for compatibility though it now holds every named level) — `total` is live located photos, `version` the ETag's counter (`"pl-<version>"`, distinct from the timeline's `"tl-<n>"`). The client matches searches against it on the device, then calls `GET /facets/{COUNTRY\|REGION\|PLACE}/{id}`. `ETag`/`If-None-Match`; 304 when unchanged. | Owner |
 | `PUT /photos/{photoId}/location` | Body `{place \| null, exifEnc?, exifIv?}`; `place` is required (`null` clears it), `exifEnc`/`exifIv` come together or not at all. Replaces `#META.place`, swaps the asset's `COUNTRY`/`REGION`/`PLACE` facet items (one `PLACE` per named level), and moves `#PLACES` counts (live assets only), in one transaction. Optionally replaces `exifEnc` with a re-encrypted blob carrying the coordinates. Idempotent: the same body twice moves no counts. On a trashed asset it replaces the place and writes the facets without their `facet_gsi` keys (as trash leaves them), moving no counts; a restore then counts the new place. Responds `{place}` (the stored place, or `null`). `404` for an unknown photo; `409` if the photo's place or trash state changed between read and write (retry from a fresh read), or `409` with `code: "TRANSACTION_CONFLICT"` (see "Errors": resend as-is). Used by the app's per-photo "Update location" and `modify_media.py location`. Same `place` validation as `POST /uploads` (design.md "Location"). | Owner |
+| `PUT /photos/{photoId}/note` | Body `{note: {enc, iv} \| null, ifRev}`: sets the photo's note, or clears it with `null`. `enc`/`iv` are base64 ciphertext and IV under the asset's DEK, object ref `n`, padded (crypto-format.md "Notes"); the server checks only their sizes: `enc` 16 + 32k bytes, 48 to 8,048, `iv` 12. `ifRev` is the `noteRev` the client read (0 if the photo had none); any other value is a `409` and nothing is written. Writes `#META.noteEnc`/`noteIv`/`noteRev` and, for a live photo, its `N#` row in `O#<ownerId>#NOTES`, in one transaction (design.md "Notes"). Responds `{noteRev}`. Clearing a photo with no note writes nothing. On a trashed photo it changes `#META` only; restore puts the row back. `404` for an unknown photo. Used by the app's detail screen. | Owner |
+| `GET /notes` | The note search copy (design.md pattern 17), one page at a time: `{notes: [{photoId, takenAt, tzOffsetMin, enc, iv, encDek, encKeyId}], total, version, next?}`, at most 400 rows per page; pass `next` back as `?cursor=`. The first page carries `ETag: "nt-<version>"` and answers a matching `If-None-Match` with 304; later pages carry `version` in the body only, and a client that sees it differ from the first page's starts over. Only live photos are listed. The client decrypts and matches on the device. | Owner |
+| `POST /photos/batch` | Body `{photoIds}`, 1-100 ULIDs: one `BatchGetItem` on `#META` (pattern 1e). Responds `{items, missing}`: `items` are the live photos in the order asked, in `GET /photos`' item shape; `missing` the ids that are trashed or unknown. Duplicates are dropped. How the app fetches note search results as the grid scrolls. | Owner |
 | `GET /devices` | Lists the owner's device config items (one per camera `deviceKey` — label, timezone default if set, photo count). | Owner |
 | `PATCH /devices/{deviceKey}` | Edits a device's `label` and/or `tzOffsetMin` (an explicit `null` clears the default). 404s on a `deviceKey` ingest has never seen. | Owner |
 | `DELETE /devices/{deviceKey}` | Removes a device config item — cosmetic only, since no photo references it back; ingest re-registers the device (with no offset) the next time it sees that `deviceKey`. Idempotent. | Owner |
@@ -106,16 +109,17 @@ Every error response from the API Lambda is JSON: `{"error": "<message>"}`, plus
 
 A `409` may also carry `"code": "TRANSACTION_CONFLICT"`. DynamoDB cancelled the write
 because another transaction was writing one of the same items at that moment — in
-practice a shared counter row (`O#<ownerId>#HIST`, `O#<ownerId>#PLACES`), which every
-create, attach-with-place, trash, restore, `takenAt` correction and location change
-updates. Nothing was written, and the identical request can be resent; clients do so
+practice a shared counter row (`O#<ownerId>#HIST`, `O#<ownerId>#PLACES`,
+`O#<ownerId>#NOTES`), which every create, attach-with-place, trash, restore, `takenAt`
+correction, location change and note write updates. Nothing was written, and the identical request can be resent; clients do so
 with capped, jittered exponential backoff (android.md, upload pipeline). A `409` without
 the code is a genuine conflict — a claimed stem/path/hash, an asset already trashed or
-not trashed, a place that changed under the request — and resending the same request
+not trashed, a place or note that changed under the request — and resending the same request
 won't help. The code is set only when every cancellation reason DynamoDB reports is
 `TransactionConflict`; if any item also failed its condition, the conflict is genuine.
 Routes that can return it: `POST /uploads`, `DELETE /photos/{photoId}`, `POST
 /photos/{photoId}/restore`, `PATCH /photos/{photoId}`, `PUT /photos/{photoId}/location`,
+`PUT /photos/{photoId}/note`,
 `DELETE /photos/{photoId}/renditions/{renditionId}` (when it trashes the asset), `PATCH
 /photos/{photoId}/renditions/{renditionId}` and `POST
 /photos/{photoId}/renditions/{renditionId}/replace`. Servers older than this code send a

@@ -2,7 +2,7 @@
 // the projection itself doesn't carry (photoId, facetType/facetValue, takenAt)
 // from the key. See "GridProjectionFields" in core/items.ts.
 import { photoIdFromMediaPk, parseFacetGsiPk, parseSortKey } from "@archivist/core/keys";
-import type { FacetEntry, TimelineEntry } from "@archivist/core/items";
+import type { FacetEntry, MetaItem, TimelineEntry } from "@archivist/core/items";
 
 export function timelineEntryDto(item: TimelineEntry) {
   return {
@@ -29,6 +29,25 @@ export function facetEntryDto(item: FacetEntry) {
     facetValue: value,
     takenAt: parseSortKey(item.facetSk).timestamp,
     thumbs: item.thumbs,
+    encDek: item.encDek,
+    encKeyId: item.encKeyId,
+    width: item.width,
+    height: item.height,
+    mime: item.mime,
+    tzOffsetMin: item.tzOffsetMin,
+    status: item.status,
+  };
+}
+
+/** A `#META` item read directly (`POST /photos/batch`) in the same shape as
+ * [timelineEntryDto], so a client renders it with the same code. */
+export function metaEntryDto(item: MetaItem) {
+  return {
+    photoId: item.photoId,
+    takenAt: item.takenAt,
+    thumbs: item.thumbs,
+    ...(item.preview ? { preview: item.preview } : {}),
+    ...(item.place ? { place: item.place } : {}),
     encDek: item.encDek,
     encKeyId: item.encKeyId,
     width: item.width,

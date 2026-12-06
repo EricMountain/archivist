@@ -131,6 +131,7 @@ fun DetailScreen(
     val rotateState by viewModel.rotateState.collectAsStateWithLifecycle()
     val locationState by viewModel.locationState.collectAsStateWithLifecycle()
     val locationAvailable by viewModel.locationAvailable.collectAsStateWithLifecycle()
+    val noteState by viewModel.noteState.collectAsStateWithLifecycle()
 
     // DetailViewModel is retained across opens (hiltViewModel() resolves to the
     // Activity's own ViewModelStore — see the deleteState reset below for the same
@@ -143,6 +144,7 @@ fun DetailScreen(
     // nothing else ever moves takenAtState back to Idle (editing a date doesn't
     // navigate away the way a delete does).
     LaunchedEffect(Unit) { viewModel.dismissTakenAt() }
+    LaunchedEffect(Unit) { viewModel.dismissNote() }
     LaunchedEffect(Unit) { viewModel.dismissRotate() }
     LaunchedEffect(Unit) { viewModel.dismissLocation() }
     // "Update location" is hidden while the owner's stripLocationOnUpload is on; re-read
@@ -246,6 +248,7 @@ fun DetailScreen(
 
     var showDeleteDialog by remember { mutableStateOf(false) }
     var showEditTakenAtDialog by remember { mutableStateOf(false) }
+    var showEditNoteDialog by remember { mutableStateOf(false) }
     var showDetailsDialog by remember { mutableStateOf(false) }
     val mediaDeleteLauncher =
         rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
@@ -346,6 +349,14 @@ fun DetailScreen(
                             onClick = {
                                 showMenu = false
                                 showEditTakenAtDialog = true
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text(if (currentDetail?.note != null) "Edit note" else "Add note") },
+                            enabled = noteState !is NoteUiState.InProgress && currentDetail?.noteDecryptFailed == false,
+                            onClick = {
+                                showMenu = false
+                                showEditNoteDialog = true
                             },
                         )
                         if (locationAvailable) {
@@ -456,6 +467,28 @@ fun DetailScreen(
             RotateUiState.Idle -> {}
         }
 
+        when (noteState) {
+            is NoteUiState.Error ->
+                Text(
+                    "Couldn't save the note: ${(noteState as NoteUiState.Error).message}",
+                    color = MaterialTheme.colorScheme.error,
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.padding(horizontal = 16.dp),
+                )
+            NoteUiState.Conflict ->
+                Text(
+                    "This note was changed on another device. It now shows that version; edit it again if needed.",
+                    color = MaterialTheme.colorScheme.error,
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.padding(horizontal = 16.dp),
+                )
+            NoteUiState.Saved ->
+                Text("Note saved.", style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = 16.dp))
+            NoteUiState.InProgress ->
+                Text("Saving note…", style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = 16.dp))
+            NoteUiState.Idle -> {}
+        }
+
         when (locationState) {
             is LocationUiState.Error ->
                 Text(
@@ -492,6 +525,7 @@ fun DetailScreen(
                         onViewOriginal = { rendition, encDek -> viewModel.viewOriginal(photo.photoId, encDek, rendition) },
                         onShareRendition = { rendition -> shareViewModel.start(listOf(ShareRequest(photo.photoId, rendition.renditionId))) },
                         originals = originals,
+                        onEditNote = { showEditNoteDialog = true },
                         modifier = Modifier.width(SummaryPanelSize).fillMaxHeight(),
                     )
                 }
@@ -512,6 +546,7 @@ fun DetailScreen(
                     onViewOriginal = { rendition, encDek -> viewModel.viewOriginal(photo.photoId, encDek, rendition) },
                     onShareRendition = { rendition -> shareViewModel.start(listOf(ShareRequest(photo.photoId, rendition.renditionId))) },
                     originals = originals,
+                    onEditNote = { showEditNoteDialog = true },
                     modifier = Modifier.fillMaxWidth().height(SummaryPanelSize),
                 )
             }
@@ -556,6 +591,17 @@ fun DetailScreen(
             onConfirm = { newTakenAt ->
                 showEditTakenAtDialog = false
                 viewModel.editTakenAt(currentDetail.photoId, newTakenAt, currentDetail.tzOffsetMin)
+            },
+        )
+    }
+
+    if (showEditNoteDialog && currentDetail != null) {
+        EditNoteDialog(
+            initialText = currentDetail.note.orEmpty(),
+            onDismiss = { showEditNoteDialog = false },
+            onConfirm = { text ->
+                showEditNoteDialog = false
+                viewModel.saveNote(currentDetail, text)
             },
         )
     }
@@ -689,6 +735,7 @@ private fun MetadataPanel(
     onViewOriginal: (RenditionSummary, String) -> Unit,
     onShareRendition: (RenditionSummary) -> Unit,
     originals: Map<String, OriginalUiState>,
+    onEditNote: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     // verticalScroll rather than growing the container: the panel's own size is fixed
@@ -723,6 +770,7 @@ private fun MetadataPanel(
                     style = MaterialTheme.typography.titleSmall,
                 )
                 locationRow(detail.place, detail.exif)?.let { LocationRow(it) }
+                NoteBlock(detail, onEditNote)
                 val camera = listOfNotNull(detail.cameraMake, detail.cameraModel).joinToString(" ")
                 if (camera.isNotBlank()) Text(camera, style = MaterialTheme.typography.bodySmall)
                 Text("${detail.width} × ${detail.height}", style = MaterialTheme.typography.bodySmall)

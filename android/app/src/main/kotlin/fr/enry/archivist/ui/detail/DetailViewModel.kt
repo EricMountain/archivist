@@ -10,6 +10,9 @@ import fr.enry.archivist.data.repo.DeleteOutcome
 import fr.enry.archivist.data.repo.DeleteRepository
 import fr.enry.archivist.data.repo.LocationUpdateOutcome
 import fr.enry.archivist.data.repo.LocationUpdateRepository
+import fr.enry.archivist.data.repo.NoteRepository
+import fr.enry.archivist.data.repo.NoteSaveOutcome
+import fr.enry.archivist.data.repo.NoteTarget
 import fr.enry.archivist.data.repo.PhotoDetail
 import fr.enry.archivist.data.repo.PhotoDetailRepository
 import fr.enry.archivist.data.repo.PhotoRepository
@@ -119,6 +122,20 @@ sealed interface LocationUiState {
     data class Error(val message: String) : LocationUiState
 }
 
+/** The note editor's save (notes plan step 5), keyed by nothing: one save at a time. */
+sealed interface NoteUiState {
+    data object Idle : NoteUiState
+
+    data object InProgress : NoteUiState
+
+    data object Saved : NoteUiState
+
+    /** Another device changed the note first; the detail now shows its version. */
+    data object Conflict : NoteUiState
+
+    data class Error(val message: String) : NoteUiState
+}
+
 /** One photo's detail fetch/decrypt, keyed by photoId in [DetailViewModel.details] —
  * a page the pager has already scrolled past keeps whatever it last had rather than
  * reverting to [Loading] on every swipe back. */
@@ -191,6 +208,7 @@ class DetailViewModel
         private val takenAtRepository: TakenAtRepository,
         private val rotateRepository: RotateRepository,
         private val locationUpdateRepository: LocationUpdateRepository,
+        private val noteRepository: NoteRepository,
         private val placeFilterRepository: PlaceFilterRepository,
         instanceStore: InstanceStore,
         @ApplicationContext private val context: Context,
@@ -465,5 +483,53 @@ class DetailViewModel
 
         fun dismissLocation() {
             _locationState.value = LocationUiState.Idle
+        }
+    
+        private val _noteState = MutableStateFlow<NoteUiState>(NoteUiState.Idle)
+        val noteState: StateFlow<NoteUiState> = _noteState.asStateFlow()
+
+        /** Saves [text] as [detail]'s note (blank clears it) and swaps in the result. A
+         * conflict refetches the detail, so the screen shows the other device's version
+         * rather than letting the user overwrite it unseen. */
+        fun saveNote(
+            detail: PhotoDetail,
+            text: String,
+        ) {
+            _noteState.value = NoteUiState.InProgress
+            viewModelScope.launch {
+                val target =
+                    NoteTarget(
+                        photoId = detail.photoId,
+                        encDek = detail.encDek,
+                        encKeyId = detail.encKeyId ?: "",
+                        takenAt = detail.takenAt,
+                        tzOffsetMin = detail.tzOffsetMin,
+                        noteRev = detail.noteRev,
+                    )
+                _noteState.value =
+                    when (val outcome = noteRepository.save(target, text)) {
+                        is NoteSaveOutcome.Saved -> {
+                            _details.update {
+                                it + (detail.photoId to PhotoDetailUiState.Loaded(detail.copy(note = outcome.text, noteRev = outcome.noteRev)))
+                            }
+                            NoteUiState.Saved
+                        }
+                        NoteSaveOutcome.Conflict -> {
+                            try {
+                                val fresh = photoDetailRepository.fetchDetail(detail.photoId)
+                                _details.update { it + (detail.photoId to PhotoDetailUiState.Loaded(fresh)) }
+                            } catch (e: IOException) {
+                                // The message still stands; reopening the photo refetches.
+                            } catch (e: HttpException) {
+                            }
+                            NoteUiState.Conflict
+                        }
+                        is NoteSaveOutcome.Error -> NoteUiState.Error(outcome.message)
+                    }
+            }
+        }
+
+        fun dismissNote() {
+            _noteState.value = NoteUiState.Idle
         }
     }

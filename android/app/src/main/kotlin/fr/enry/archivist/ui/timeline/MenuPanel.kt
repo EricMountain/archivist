@@ -55,6 +55,7 @@ import androidx.compose.ui.unit.dp
 import fr.enry.archivist.ui.search.OverlayEvent
 import fr.enry.archivist.ui.search.OverlayMode
 import fr.enry.archivist.ui.search.PlaceFilter
+import fr.enry.archivist.ui.search.NoteSearchField
 import fr.enry.archivist.ui.search.PlaceSearchField
 import java.text.NumberFormat
 import java.util.Locale
@@ -113,6 +114,7 @@ internal fun MenuPanel(
     onQueryChange: (String) -> Unit,
     panel: @Composable () -> Unit,
     modifier: Modifier = Modifier,
+    notes: NoteFieldState = NoteFieldState(),
 ) {
     // A ↔ B: the button fades out as the card grows out of its spot (top-end, from the
     // button's size), and back. While the card shrinks away, it keeps drawing the mode it
@@ -159,7 +161,7 @@ internal fun MenuPanel(
                     slideOut(menuTween()) { fromButton },
             modifier = Modifier.padding(top = with(density) { card.top.toDp() }, end = with(density) { card.side.toDp() }),
         ) {
-            MenuCard(lastOpen, query, availableWidth, focusRequester, onEvent, onQueryChange, panel)
+            MenuCard(lastOpen, query, availableWidth, focusRequester, onEvent, onQueryChange, panel, notes)
         }
     }
 }
@@ -174,8 +176,12 @@ private fun MenuCard(
     onEvent: (OverlayEvent) -> Unit,
     onQueryChange: (String) -> Unit,
     panel: @Composable () -> Unit,
+    notes: NoteFieldState,
 ) {
     val searching = mode == OverlayMode.SEARCHING
+    // Which field C focuses: the one tapped to get there (the place field from the chip).
+    var notesFocused by remember { mutableStateOf(false) }
+    val noteFocusRequester = remember { FocusRequester() }
     val cardWidth by animateDpAsState(
         targetValue = if (searching) availableWidth else minOf(availableWidth, MENU_CARD_MAX_WIDTH),
         animationSpec = menuTween(),
@@ -185,8 +191,10 @@ private fun MenuCard(
     // Entering C from the chip's body (the field isn't focused then), or from B's field.
     LaunchedEffect(searching) {
         if (searching) {
-            focusRequester.requestFocus()
+            (if (notesFocused) noteFocusRequester else focusRequester).requestFocus()
             keyboard?.show()
+        } else {
+            notesFocused = false
         }
     }
 
@@ -201,9 +209,24 @@ private fun MenuCard(
             PlaceSearchField(
                 query = query,
                 onQueryChange = onQueryChange,
-                onFocused = { onEvent(OverlayEvent.FieldTapped) },
+                onFocused = {
+                    notesFocused = false
+                    onEvent(OverlayEvent.FieldTapped)
+                },
                 onImeSearch = { onEvent(OverlayEvent.ImeSearch) },
                 focusRequester = focusRequester,
+                modifier = Modifier.fillMaxWidth().padding(start = 8.dp, end = 8.dp, top = 8.dp),
+            )
+            NoteSearchField(
+                query = notes.query,
+                onQueryChange = notes.onQueryChange,
+                onFocused = {
+                    notesFocused = true
+                    onEvent(OverlayEvent.FieldTapped)
+                },
+                onImeSearch = { onEvent(OverlayEvent.ImeSearch) },
+                focusRequester = noteFocusRequester,
+                status = notes.status,
                 modifier = Modifier.fillMaxWidth().padding(8.dp),
             )
             AnimatedVisibility(
@@ -219,6 +242,14 @@ private fun MenuCard(
         }
     }
 }
+
+/** The "Search notes" field's inputs (notes plan N4): its text, where keystrokes go,
+ * and the line under it ([fr.enry.archivist.ui.search.noteStatusLine]). */
+internal data class NoteFieldState(
+    val query: String = "",
+    val onQueryChange: (String) -> Unit = {},
+    val status: String? = null,
+)
 
 @Composable
 private fun MenuEntry(
@@ -246,11 +277,19 @@ internal fun chipLabel(
     locale: Locale = Locale.getDefault(),
 ): String {
     val format = NumberFormat.getIntegerInstance(locale)
-    return when (filter.places.size) {
-        0 -> "${filter.query} · no places"
-        1 -> "${filter.places.single().name} · ${format.format(filter.photoCount)}"
-        else -> "${filter.query} · ${format.format(filter.places.size)} places · ${format.format(filter.photoCount)}"
-    }
+    val n = format.format(filter.photoCount)
+    val places = filter.places.size
+    val notes = filter.notes
+    // A note search (notes plan N4): alone, "notes: harb · 3"; narrowed by places, the
+    // places' label then the notes', with no count (it would only be an upper bound).
+    if (notes != null && notes.scope == null) return "notes: ${notes.query} · $n"
+    val placeLabel =
+        when (places) {
+            0 -> "${filter.query} · no places"
+            1 -> if (notes != null) filter.places.single().name else "${filter.places.single().name} · $n"
+            else -> if (notes != null) "${filter.query} · ${format.format(places)} places" else "${filter.query} · ${format.format(places)} places · $n"
+        }
+    return if (notes != null) "$placeLabel · notes: ${notes.query}" else placeLabel
 }
 
 /**

@@ -19,6 +19,7 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import fr.enry.archivist.share.ShareRequest
 import fr.enry.archivist.ui.search.OverlayEffect
+import fr.enry.archivist.ui.search.noteStatusLine
 import fr.enry.archivist.ui.search.OverlayEvent
 import fr.enry.archivist.ui.search.OverlayMode
 import fr.enry.archivist.ui.search.PlaceFilter
@@ -517,6 +518,7 @@ fun TimelineScreen(
         val selection by searchViewModel.selection.collectAsStateWithLifecycle()
         val vocabularyStatus by searchViewModel.status.collectAsStateWithLifecycle()
         val hasPlaces by searchViewModel.hasPlaces.collectAsStateWithLifecycle()
+        val notesUnlocked by searchViewModel.notesUnlocked.collectAsStateWithLifecycle()
 
         fun dispatch(event: OverlayEvent) {
             val transition = reduceOverlay(overlayMode, activeFilter != null, event)
@@ -634,6 +636,7 @@ fun TimelineScreen(
             } else {
                 FilteredTimeline(
                     state = filteredState,
+                    messages = filterMessages(activeFilter),
                     items = filteredItems,
                     host = host,
                     gridState = filteredGridState,
@@ -747,8 +750,39 @@ fun TimelineScreen(
                     )
                 },
                 modifier = Modifier.align(Alignment.TopEnd),
+                notes =
+                    NoteFieldState(
+                        query = selection.noteQuery,
+                        onQueryChange = {
+                            searchViewModel.onNoteQueryChange(it)
+                            reportSelection()
+                        },
+                        status = noteStatusLine(selection, notesUnlocked),
+                    ),
             )
         }
+    }
+}
+
+/** The filtered grid's messages for [filter]: about places, or about a note search
+ * (notes plan N4), alone or narrowed by places. */
+internal data class FilterMessages(
+    val noSelection: String,
+    val error: String,
+    val empty: String,
+)
+
+internal fun filterMessages(filter: PlaceFilter?): FilterMessages {
+    val notes = filter?.notes
+    return when {
+        notes == null -> FilterMessages("No places selected.", "Couldn't load photos for these places.", "No photos in these places any more.")
+        notes.scope == null -> FilterMessages("No notes match.", "Couldn't load photos with matching notes.", "No photos with matching notes any more.")
+        else ->
+            FilterMessages(
+                if (notes.scope.isEmpty()) "No places selected." else "No notes match.",
+                "Couldn't load photos with matching notes.",
+                "No photos in these places have a matching note.",
+            )
     }
 }
 
@@ -999,6 +1033,7 @@ internal fun filteredContentState(
 @Composable
 private fun FilteredTimeline(
     state: FilteredContentState,
+    messages: FilterMessages,
     items: LazyPagingItems<PhotoEntity>,
     host: String?,
     gridState: LazyGridState,
@@ -1020,19 +1055,19 @@ private fun FilteredTimeline(
     val messagePadding = PaddingValues(top = topInset + MENU_MARGIN * 2 + MENU_BUTTON_SIZE)
     when (state) {
         FilteredContentState.NO_PLACES ->
-            FilterMessage("No places selected.", null, onRetry = null, onClearFilter, modifier.padding(messagePadding))
+            FilterMessage(messages.noSelection, null, onRetry = null, onClearFilter, modifier.padding(messagePadding))
         FilteredContentState.LOADING ->
             Box(modifier.padding(messagePadding).fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
         FilteredContentState.ERROR ->
             FilterMessage(
-                "Couldn't load photos for these places.",
+                messages.error,
                 "Check your connection and try again.",
                 onRetry = items::retry,
                 onClearFilter,
                 modifier.padding(messagePadding),
             )
         FilteredContentState.EMPTY ->
-            FilterMessage("No photos in these places any more.", null, onRetry = null, onClearFilter, modifier.padding(messagePadding))
+            FilterMessage(messages.empty, null, onRetry = null, onClearFilter, modifier.padding(messagePadding))
         FilteredContentState.CONTENT -> {
             val appendFailed = items.loadState.append is LoadState.Error || items.loadState.mediator?.append is LoadState.Error
             GridWithRail(

@@ -131,6 +131,12 @@ export interface MetaItem {
   /** Absent when the asset has no GPS, location was stripped, or it is nowhere near a
    * named place. */
   place?: Place;
+  /** The owner's note, encrypted with this asset's DEK (crypto-format.md "Notes").
+   * `noteEnc`/`noteIv` absent when there is no note. */
+  noteEnc?: string;
+  noteIv?: string;
+  /** Bumped by every note write; absent until the first. The edit's concurrency check. */
+  noteRev?: number;
   groupSrc: GroupSrc;
   status: AssetStatus;
   deletedAt?: string;

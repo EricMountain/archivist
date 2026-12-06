@@ -19,6 +19,7 @@ import type { AssetStatus, GroupSrc, MetaItem, Place, RenditionItem, TakenAtSrc,
 import { histogramAdd, histogramMove } from "./histogram";
 import { getAssetPartition } from "./media";
 import { isLocationFacet, locationFacetPuts, placesAdd } from "./places";
+import { noteGuard, noteRowRetime } from "./notes";
 
 export interface CreateAssetInput {
   stem: string;
@@ -296,6 +297,17 @@ export async function attachRendition(input: AttachRenditionInput): Promise<void
           { takenAt, tzOffsetMin },
         ),
       );
+      // The note search copy carries takenAt too. Retimed by what was read, so the
+      // #META update also asserts the note is unchanged (design.md "Notes").
+      const retime = noteRowRetime(input.ownerId, input.photoId, meta, takenAt, tzOffsetMin);
+      if (retime.length > 0) {
+        const guard = noteGuard(meta);
+        const metaUpdate = items.find((item) => item.Update?.Key?.["sk"] === metaSk())?.Update;
+        if (!metaUpdate) throw new Error("attach transaction has no #META update");
+        metaUpdate.ConditionExpression = `${metaUpdate.ConditionExpression} AND ${guard.condition}`;
+        Object.assign(values, guard.values);
+        items.push(...retime);
+      }
     }
   }
 
