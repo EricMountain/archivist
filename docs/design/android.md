@@ -525,8 +525,8 @@ backed up yet" badge. So the grid can show photos that exist **only on this phon
   counts, and fetching them would be a bulk download. Reaching the oldest photos of a big
   selection means paging through everything newer. The rail is hidden until the first
   pages are in.
-  **Long-press** enters selection mode for sharing (see "Sharing originals"); the top
-  band then shows the selection bar instead of the chip and `⋮`.
+  **Share** in the `⋮` menu enters selection mode for sharing (see "Sharing originals");
+  the top band then shows the selection bar instead of the chip and `⋮`.
 * **Photo detail** — 2048 thumbnail, pinch-zoom, original on demand, rendition list
   ("JPEG · RAW") with per-rendition delete. A **location row** under the date: the label
   from `#META.place` (locality, then region unless absent or equal to the locality, then
@@ -605,14 +605,15 @@ backed up yet" badge. So the grid can show photos that exist **only on this phon
   a few pages above itself and stops.
 * **Search (places)** — the timeline's `⋮` menu and the place filter (`ui/search/`,
   `ui/timeline/MenuPanel.kt`). Tapping `⋮` grows it into a card (about
-  `min(width − 16dp, 360dp)` wide, from the button's corner) holding a "Search places"
-  field and the menu entries (Settings): the button fades out while the card grows out of
+  `min(width − 16dp, 360dp)` wide, from the button's corner) holding a row of icon
+  actions at its top (Share, which enters selection mode, then a gear for Settings in the
+  corner `⋮` was in), then the "Search places" and "Search notes" fields: the button fades out while the card grows out of
   its 40 dp square, and closing shrinks the card back into it (150 ms, like every menu
   transition; the system "Remove animations" setting makes them instant). The `⋮` button,
   the card (and so the suggestion panel in it) and the filter chip share one translucent
   surface, the theme's surface colour at 60 % opacity (`OVERLAY_SURFACE_ALPHA`), with no
   shadow; their text, checkboxes and glyphs stay opaque. Tapping the field focuses it and opens the
-  keyboard; the menu entries fade out (150 ms), the card widens to the top band, and a
+  keyboard; the action row fades out (150 ms), the card widens to the top band, and a
   suggestion panel opens below it, at most 45 % of the height above the keyboard. There's
   no scrim: the live-filtered grid stays visible below the panel. States, Back and
   dismissing are one pure reducer (`PlaceSearchState.kt`): in the card, Back or an outside
@@ -1031,14 +1032,21 @@ tell it (a `GET /photos/{id}` and a `/media/*` fetch per photo).
 
 ### Selecting
 
-* **Timeline** (unfiltered and filtered alike): **long-press** a cell to enter selection
-  mode with that photo selected. In selection mode a tap toggles a cell instead of opening
-  the detail, and a long-press-then-drag selects the range swept over (every photo
-  between the start and the finger, in grid order, added to what was selected before the
-  press; dragging back shrinks only the sweep). The grid doesn't scroll while sweeping,
-  and doesn't auto-scroll at its edges: a longer selection is built by sweeping,
-  scrolling and sweeping or tapping again. Lifting the finger after a long press doesn't
-  count as a tap. Deselecting the last photo leaves selection mode. Selected cells shrink
+* **Timeline** (unfiltered and filtered alike): **Share** (the share icon at the top of
+  the `⋮` menu's card) enters selection mode with nothing selected; the bar reads "Select
+  photos" and its Share is off until a photo is picked. In selection mode a tap toggles a
+  cell instead of opening the detail, and a long-press-then-drag selects the range swept
+  over (every photo between the start and the finger, in grid order, added to what was
+  selected before the press; dragging back shrinks only the sweep). The grid doesn't
+  scroll while sweeping, and doesn't auto-scroll at its edges: a longer selection is
+  built by sweeping, scrolling and sweeping or tapping again. Lifting the finger after a
+  long press doesn't count as a tap. Deselecting the last photo stays in selection mode.
+  **Why not long-press to select** (as first built): the rail's fast scroll is also a
+  long press, on the strip along the right edge, and both fired on the same hold, so
+  reaching for the rail selected a photo instead. Now a long press outside selection mode
+  does nothing special (it's a slow tap), and in selection mode a sweep never starts in
+  the rail's strip (`HIT_TARGET_WIDTH`, 148 dp): there the long press is always the
+  rail's, and a sweep starts from the columns to its left. Selected cells shrink
   slightly and carry a check badge, unselected ones an empty ring; video previews stop
   playing. The top band swaps the filter chip and `⋮` for a
   **selection bar** on the same translucent surface: `✕`, "3 selected", and **Share**.

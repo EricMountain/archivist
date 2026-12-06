@@ -161,6 +161,11 @@ class TimelineViewModel
          * survives rotation and the filter's paging; like the filter, not the process. */
         val photoSelection: StateFlow<PhotoSelection> = _photoSelection.asStateFlow()
 
+        /** Share picked in the `⋮` menu: selection mode, with nothing selected yet. */
+        fun startSelecting() {
+            _photoSelection.value = startSelection()
+        }
+
         fun toggleSelected(photoId: String) {
             if (!isDevicePhotoId(photoId)) _photoSelection.update { it.toggle(photoId) }
         }
