@@ -147,6 +147,29 @@ class PhotoRepository
         }
 
         /**
+         * Moves the timeline to one photo ("Show in timeline" from a search), and reports
+         * where it landed — the photo itself, or the newest photo before it if it has
+         * gone — or null if it couldn't, in which case the cache is untouched.
+         *
+         * No request when the photo is already cached: `photos` is one contiguous window
+         * (see [cachedLanding]), so a cached row is in it. Otherwise one reseed anchored on
+         * the photo ([TimelineRemoteMediator.reseedAtPhoto]), so it is in the window
+         * however many photos its day holds.
+         */
+        @OptIn(ExperimentalPagingApi::class)
+        suspend fun jumpToPhoto(photo: TimelineKey): JumpOutcome? {
+            db.photoDao().getByPhotoId(photo.photoId)?.let { cached ->
+                val key = TimelineKey(cached.takenAt, cached.photoId)
+                // Not restaged when already live: see cachedLanding.
+                if (key != jumpCoordinator.landing) jumpCoordinator.stageLanding(key)
+                return JumpOutcome(key)
+            }
+            val result = mediator.reseedAtPhoto(photo)
+            if (result is RemoteMediator.MediatorResult.Error) return null
+            return JumpOutcome(jumpCoordinator.landing)
+        }
+
+        /**
          * The landing for [day], if the cache can vouch for it without asking the server.
          *
          * It can when the cached window is complete through [lastInstantOnOrBefore] — the

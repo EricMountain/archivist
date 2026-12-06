@@ -102,14 +102,45 @@ class TimelineRemoteMediator(
     suspend fun reseedAt(
         day: LocalDate?,
         pageSize: Int = RESEED_PAGE_SIZE,
+    ): MediatorResult =
+        reseed(
+            toIso = day?.let { ISO_MILLIS_UTC.format(lastInstantOnOrBefore(it)) },
+            pageSize = pageSize,
+        ) { entities -> entities.getOrNull(entities.landingIndexFor(day!!)) }
+
+    /**
+     * Like [reseedAt] a day, but anchored on one photo ("Show in timeline" from a
+     * search): the window is everything at or before [photo]'s own instant, so the photo
+     * heads the first page (bar any sharing its exact millisecond) however many photos
+     * share its day, and the newer
+     * photos of that day come back through `PREPEND` like any later-day ones. The bound is
+     * the photo's instant plus a millisecond: `timelineSk` is `takenAt#photoId`, so a
+     * bare `takenAt` would sort before the photo's own key and miss it. Lands on the photo,
+     * or, if it's gone from the server meanwhile, on the newest photo before it.
+     */
+    suspend fun reseedAtPhoto(
+        photo: TimelineKey,
+        pageSize: Int = RESEED_PAGE_SIZE,
+    ): MediatorResult =
+        reseed(
+            toIso = ISO_MILLIS_UTC.format(Instant.parse(photo.takenAt).plusMillis(1)),
+            pageSize = pageSize,
+        ) { entities -> entities.firstOrNull { it.photoId == photo.photoId } ?: entities.firstOrNull { it.takenAt <= photo.takenAt } }
+
+    /** [reseedAt]'s body: [toIso] null is a plain refresh (the present), otherwise a jump
+     * bounded by it, landing where [landing] picks in the fetched page. */
+    private suspend fun reseed(
+        toIso: String?,
+        pageSize: Int,
+        landing: (List<PhotoEntity>) -> PhotoEntity?,
     ): MediatorResult {
+        val jump = toIso != null
         return try {
             val instance = instanceStore.current.first() ?: return MediatorResult.Error(IllegalStateException("no connected instance"))
             val api = apiFor(instance)
             val url = photosUrl(instance.document.apiBase)
 
-            val toIso = day?.let { ISO_MILLIS_UTC.format(lastInstantOnOrBefore(it)) }
-            val page = api.getPhotos(url, cursor = null, limit = pageSize, from = day?.let { EPOCH_ISO }, to = toIso)
+            val page = api.getPhotos(url, cursor = null, limit = pageSize, from = if (jump) EPOCH_ISO else null, to = toIso)
 
             // A jump that matched nothing keeps the cache it already had, rather than
             // clearing it and committing an empty one. An empty timeline is a dead end:
@@ -119,8 +150,8 @@ class TimelineRemoteMediator(
             // [jumpTargetFor] no longer produces such a target, but a jump is a whole-
             // cache replacement and is not worth leaving one bad bound away from that.
             // A *plain* refresh is exempt: there, empty genuinely means an empty library.
-            if (day != null && page.items.isEmpty()) {
-                return MediatorResult.Error(IllegalStateException("no photos on or before $day"))
+            if (jump && page.items.isEmpty()) {
+                return MediatorResult.Error(IllegalStateException("no photos on or before $toIso"))
             }
 
             // The bound is deliberately loose (see [lastInstantOnOrBefore]), so the head of
@@ -134,11 +165,11 @@ class TimelineRemoteMediator(
             val entities = page.items.map { it.toEntity() }
             // "The present" starts at a photo still only on this phone, when that's newer.
             val landOn =
-                if (day == null) {
+                if (!jump) {
                     listOfNotNull(entities.firstOrNull(), db.devicePhotoDao().newestPending()?.toPhotoEntity())
                         .maxWithOrNull(compareBy({ it.takenAt }, { it.photoId }))
                 } else {
-                    entities.getOrNull(entities.landingIndexFor(day))
+                    landing(entities)
                 }
 
             // Near the oldest end of the library the page runs out short: the last few
@@ -149,7 +180,7 @@ class TimelineRemoteMediator(
             // and the window is committed full. Only when the older side has ended; one
             // extra request, and only there.
             val newer =
-                if (day != null && toIso != null && page.cursor == null && page.items.size < pageSize) {
+                if (toIso != null && page.cursor == null && page.items.size < pageSize) {
                     api.getPhotos(url, limit = pageSize - page.items.size, from = toIso, to = FAR_FUTURE_ISO, order = "asc").items
                 } else {
                     emptyList()

@@ -29,6 +29,7 @@ import fr.enry.archivist.ui.search.overlayHandlesBack
 import fr.enry.archivist.ui.search.reduceOverlay
 import android.content.Context
 import android.content.ContextWrapper
+import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -40,6 +41,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -440,7 +442,7 @@ fun TimelineScreen(
             // it's announced — a slow fetch could otherwise use it all up before there was
             // anything to hold.
             withTimeoutOrNull(JUMP_LANDING_WAIT_MS) {
-                snapshotFlow { landingIndex(jumpItems, jump.landing) != null }.first { it }
+                snapshotFlow { landingIndex(jumpItems, jump.focus ?: jump.landing) != null }.first { it }
             }
             withTimeoutOrNull(JUMP_SCROLL_SETTLE_WINDOW_MS) {
                 snapshotFlow { jumpGrid.isScrollInProgress }.first { it }
@@ -457,10 +459,11 @@ fun TimelineScreen(
             // for a frame or more: a flash of a completely different part of the timeline
             // (logged 2026-09-29: the old list jumped to 26 Sep, 250ms before the jump's
             // 22 Nov window arrived).
+            val jumpLead = if (filtered) filteredLead else lead
             PinGridTo(
                 gridState = if (filtered) filteredGridState else gridState,
-                target = landingTarget(jumpItems, jump.landing, jump.position),
-                lead = if (filtered) filteredLead else lead,
+                target = landingTarget(jumpItems, jump.landing, jump.position, jump.focus, columns, jumpLead),
+                lead = jumpLead,
                 photoIdAt = { i -> if (i in 0 until jumpItems.itemCount) jumpItems.peek(i)?.photoId else null },
             )
         }
@@ -478,6 +481,9 @@ fun TimelineScreen(
         // Opened from the filtered grid: the filter's loaded photos, live (place filter
         // step 7), so a swipe stays inside the filter and loads more at its end.
         var detailSource by remember { mutableStateOf<DetailSwipeSource>(DetailSwipeSource.Timeline) }
+        // "Show in timeline" from a photo opened in filter mode: the photo to find once the
+        // grid is back (the LaunchedEffect after dispatch below).
+        var showInTimeline by remember { mutableStateOf<PhotoEntity?>(null) }
         // Plan step 2.14: Settings (which now also hosts Trash — see its own doc) is the
         // permanent entry point 2.13 deferred. Same "standalone screen, plain local
         // toggle" pattern as selectedPhotoId above.
@@ -493,7 +499,21 @@ fun TimelineScreen(
             // handled independently of this navigation -- see
             // TimelineJumpCoordinator.stageAndAnnounceLanding's own doc -- so this stays the
             // plain "close the screen" it always was, with no repair-awareness needed here.
-            DetailScreen(initialPhoto = openPhoto, onBack = { selectedPhoto = null }, modifier = padded, swipeSource = detailSource)
+            DetailScreen(
+                initialPhoto = openPhoto,
+                onBack = { selectedPhoto = null },
+                modifier = padded,
+                swipeSource = detailSource,
+                onShowInTimeline =
+                    if (detailSource is DetailSwipeSource.Filter) {
+                        { photo ->
+                            selectedPhoto = null
+                            showInTimeline = photo
+                        }
+                    } else {
+                        null
+                    },
+            )
             return@PermissionOnboardingScreen
         }
 
@@ -540,6 +560,21 @@ fun TimelineScreen(
                     OverlayEffect.OPEN_SETTINGS -> showSettings = true
                 }
             }
+        }
+
+        // "Show in timeline": move the unfiltered grid to the photo first, then clear the
+        // filter, so the filtered grid stays up meanwhile rather than the unfiltered one
+        // flashing at its old position. A failed jump (offline, photo not cached) leaves
+        // the filter as it was, and says so.
+        val context = LocalContext.current
+        LaunchedEffect(showInTimeline) {
+            val photo = showInTimeline ?: return@LaunchedEffect
+            if (viewModel.showInTimeline(photo)) {
+                dispatch(OverlayEvent.ChipClear)
+            } else {
+                Toast.makeText(context, "Couldn't load this photo's place in the timeline. Check your connection.", Toast.LENGTH_LONG).show()
+            }
+            showInTimeline = null
         }
 
         // Every keystroke and tick goes to the view model, which debounces it (F6).
@@ -839,20 +874,37 @@ private fun landingIndex(
     return null
 }
 
-/** The fractional index to land a jump on: [landing] itself, moved on through its day by
- * [position]'s progress when [landing] is in [position]'s day — so a release rests where
- * the finger was within the day rather than hopping back to the day's first photo. Null
- * when [landing] isn't in [items] (see [landingIndex]). */
+/** The fractional index to land a jump on: the start of [focus]'s row once it's in
+ * [items] ("Show in timeline"; the start, so the grid isn't left partway down the row);
+ * otherwise [landing] itself, moved on through its day by [position]'s
+ * progress when [landing] is in [position]'s day — so a release rests where the finger
+ * was within the day rather than hopping back to the day's first photo. Null when
+ * [landing] isn't in [items] (see [landingIndex]). */
 private fun landingTarget(
     items: LazyPagingItems<PhotoEntity>,
     landing: TimelineKey?,
     position: RailPosition,
+    focus: TimelineKey?,
+    columns: Int,
+    lead: Int,
 ): Float? {
+    if (focus != null) landingIndex(items, focus)?.let { return rowStartIndex(it, columns, lead).toFloat() }
     val first = landingIndex(items, landing) ?: return null
     val day = position.day ?: return first.toFloat()
     val range = dayRange(items.itemCount, day) { i -> items.peek(i)?.localDate() }
     if (range == null || range.first != first) return first.toFloat()
     return dayTargetIndex(first, range.last - range.first + 1, position, items.itemCount)
+}
+
+/** The index of the first cell of [index]'s row, counting the [lead] empty cells before the
+ * first photo; negative (down to -[lead]) on the first row. */
+internal fun rowStartIndex(
+    index: Int,
+    columns: Int,
+    lead: Int,
+): Int {
+    val perRow = columns.coerceAtLeast(1)
+    return (index + lead) / perRow * perRow - lead
 }
 
 /** What [TimelineGrid] should render for the current combination of item count, refresh

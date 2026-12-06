@@ -205,6 +205,37 @@ class TimelineRemoteMediatorTest {
             assertEquals(TimelineKey("2021-06-01T00:00:00.000Z", "p1"), jumpCoordinator.consumeLanding())
         }
 
+    /** "Show in timeline" from a search: bounded just past the photo's own instant, so the
+     * photo heads the window however many photos share its day, and lands on it. */
+    @Test
+    fun `reseedAtPhoto bounds the fetch at the photo and lands on it`() =
+        runTest {
+            connectInstance()
+            photosResponseBody =
+                """{"items":[${photoJson("same-ms", "2021-06-15T10:00:00.000Z")},${photoJson("p1", "2021-06-15T10:00:00.000Z")},${photoJson("p0", "2021-06-15T09:00:00.000Z")}],"cursor":"older"}"""
+
+            val result = mediator.reseedAtPhoto(TimelineKey("2021-06-15T10:00:00.000Z", "p1"))
+
+            assertTrue(result is RemoteMediator.MediatorResult.Success)
+            assertEquals(1, requests.size)
+            // timelineSk is takenAt#photoId: a bare takenAt would sort before the photo.
+            assertEquals("2021-06-15T10:00:00.001Z", lastRequest?.requestUrl?.queryParameter("to"))
+            assertEquals(EPOCH_ISO, lastRequest?.requestUrl?.queryParameter("from"))
+            assertEquals(TimelineKey("2021-06-15T10:00:00.000Z", "p1"), jumpCoordinator.consumeLanding())
+            assertEquals("2021-06-15T10:00:00.001Z", db.timelineWindowDao().completeThrough())
+        }
+
+    @Test
+    fun `reseedAtPhoto lands on the newest photo before it when the photo is gone`() =
+        runTest {
+            connectInstance()
+            photosResponseBody = """{"items":[${photoJson("p0", "2021-06-15T09:00:00.000Z")}],"cursor":"older"}"""
+
+            mediator.reseedAtPhoto(TimelineKey("2021-06-15T10:00:00.000Z", "deleted"))
+
+            assertEquals(TimelineKey("2021-06-15T09:00:00.000Z", "p0"), jumpCoordinator.consumeLanding())
+        }
+
     /**
      * An empty timeline is a dead end — no row for `PREPEND` to work back from, no cursor
      * for `APPEND` to follow — so the grid sits on "No photos yet" until the process is

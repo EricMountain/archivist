@@ -14,6 +14,7 @@ import fr.enry.archivist.data.local.db.localDate
 import fr.enry.archivist.data.local.db.toPhotoEntity
 import fr.enry.archivist.data.repo.DevicePhotoRepository
 import fr.enry.archivist.data.repo.FacetStreamSpec
+import fr.enry.archivist.data.repo.JumpOutcome
 import fr.enry.archivist.data.repo.MasterKeyHolder
 import fr.enry.archivist.data.repo.PhotoRepository
 import fr.enry.archivist.data.repo.PlaceFilterRepository
@@ -92,12 +93,15 @@ internal enum class TimelineMode { UNFILTERED, FILTERED }
  * its first photo), and [scrub] whether it was a mid-drag scrub — whose placement
  * `TimelineScrollbar` handles itself — rather than a release or programmatic jump.
  * [mode] says which grid it is for: a filtered landing must never move the unfiltered
- * grid, which keeps its position for when the filter is cleared (F10). */
+ * grid, which keeps its position for when the filter is cleared (F10). [focus], when set,
+ * is the one photo the jump is for ("Show in timeline"): the grid holds on it rather than
+ * on the day's first photo, once it's in the list. */
 internal data class JumpLanding(
     val landing: TimelineKey?,
     val position: RailPosition,
     val scrub: Boolean,
     val mode: TimelineMode = TimelineMode.UNFILTERED,
+    val focus: TimelineKey? = null,
 )
 
 /**
@@ -298,22 +302,41 @@ class TimelineViewModel
             }
         }
 
-        /** Failures are swallowed the same way every other network path on this screen
-         * does: the cache keeps serving whatever it already had, and the grid doesn't
-         * move. */
+        /**
+         * "Show in timeline" on a photo opened from a search (place or note filter): moves
+         * the unfiltered grid to [photo] itself ([PhotoRepository.jumpToPhoto]) and holds it
+         * there. Doesn't touch the filter: the caller clears it once this returns true, so
+         * the filtered grid stays up until the unfiltered one is in place. False if the
+         * jump failed (offline, and the photo isn't cached): the grid hasn't moved.
+         */
+        suspend fun showInTimeline(photo: PhotoEntity): Boolean {
+            val key = TimelineKey(photo.takenAt, photo.photoId)
+            return applyJump(RailPosition(photo.localDate()), scrub = false, focus = key) { photoRepository.jumpToPhoto(key) }
+        }
+
         private suspend fun applyJump(
             day: LocalDate?,
             scrub: Boolean,
             position: RailPosition = RailPosition(day),
-        ) = jumpLock.withLock {
+        ): Boolean = applyJump(position, scrub) { photoRepository.jumpTo(day, scrub) }
+
+        /** Failures are swallowed the same way every other network path on this screen
+         * does: the cache keeps serving whatever it already had, and the grid doesn't
+         * move. True if it landed. */
+        private suspend fun applyJump(
+            position: RailPosition,
+            scrub: Boolean,
+            focus: TimelineKey? = null,
+            jump: suspend () -> JumpOutcome?,
+        ): Boolean = jumpLock.withLock {
             val outcome =
                 try {
-                    photoRepository.jumpTo(day, scrub)
+                    jump()
                 } catch (e: IOException) {
                     null
                 } catch (e: HttpException) {
                     null
-                } ?: return@withLock
+                } ?: return@withLock false
 
             // Rebuilt only when the landing actually differs from what's already live —
             // skipped entirely for a release that lands exactly where the last scrub
@@ -333,7 +356,8 @@ class TimelineViewModel
                 livePagerKey = outcome.landing
                 pagerGeneration.update { PagerSeed(it.generation + 1, outcome.landing) }
             }
-            _jumpCompleted.emit(JumpLanding(outcome.landing, position, scrub, TimelineMode.UNFILTERED))
+            _jumpCompleted.emit(JumpLanding(outcome.landing, position, scrub, TimelineMode.UNFILTERED, focus))
+            true
         }
 
         // ---- Place filter mode (timeline place filter step 3) ----

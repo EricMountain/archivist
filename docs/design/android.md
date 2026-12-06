@@ -575,6 +575,17 @@ backed up yet" badge. So the grid can show photos that exist **only on this phon
   delete) patch, or for a delete remove, the filter's cached rows as well as `photos`; an
   edit made from the filtered detail updates a `photos` row only if the timeline window
   already holds that photo, and doesn't re-anchor the hidden unfiltered timeline.
+  **Show in timeline:** opened from the filtered timeline (a place or note search), the
+  `⋮` menu has "Show in timeline", which leaves the search and finds the current photo in
+  the unfiltered timeline. It jumps the unfiltered grid to the photo itself and holds it
+  with the photo's row at the top. A photo already in the cached window needs no
+  request; otherwise one reseed is anchored on the photo (`to` is its `takenAt` plus a
+  millisecond, since `timelineSk` is `takenAt#photoId`), so the photo heads the window
+  however many photos share its day, and the newer ones load above it as `PREPEND`. The
+  filter is cleared only once that jump has landed, so the filtered grid stays up until
+  then rather than the unfiltered one flashing at its old position. If the jump fails
+  (offline, and the photo isn't cached), the filter stays, the grid doesn't move, and a
+  toast says the photo's place in the timeline couldn't be loaded.
 * **Search (places)** — the timeline's `⋮` menu and the place filter (`ui/search/`,
   `ui/timeline/MenuPanel.kt`). Tapping `⋮` grows it into a card (about
   `min(width − 16dp, 360dp)` wide, from the button's corner) holding a "Search places"

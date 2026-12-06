@@ -175,6 +175,40 @@ class PhotoRepositoryTest {
             assertEquals(null, repository.jumpTo(java.time.LocalDate.parse("2021-06-15")))
         }
 
+    @Test
+    fun `jumpToPhoto answers a cached photo from Room with no request`() =
+        runTest {
+            connectInstance()
+            db.photoDao().upsertAll(
+                listOf(
+                    PhotoEntity(
+                        "cached", "2021-06-01T00:00:00.000Z", 0, "image/jpeg", 1, 1,
+                        AssetStatus.READY, emptyMap(), "dek", "mk-1",
+                    ),
+                ),
+            )
+
+            val outcome = repository.jumpToPhoto(TimelineKey("2021-06-01T00:00:00.000Z", "cached"))
+
+            assertEquals(TimelineKey("2021-06-01T00:00:00.000Z", "cached"), outcome?.landing)
+            assertEquals(0, server.requestCount)
+        }
+
+    @Test
+    fun `jumpToPhoto reseeds at an uncached photo, and reports a failed fetch`() =
+        runTest {
+            connectInstance()
+            server.enqueue(MockResponse().setResponseCode(200).setBody("""{"items":[${photoJson("far", "2021-06-01T08:00:00.000Z")}],"cursor":"older"}"""))
+
+            val outcome = repository.jumpToPhoto(TimelineKey("2021-06-01T08:00:00.000Z", "far"))
+
+            assertEquals(TimelineKey("2021-06-01T08:00:00.000Z", "far"), outcome?.landing)
+            assertEquals("2021-06-01T08:00:00.001Z", server.takeRequest().requestUrl?.queryParameter("to"))
+
+            server.enqueue(MockResponse().setResponseCode(500))
+            assertEquals(null, repository.jumpToPhoto(TimelineKey("2020-01-01T00:00:00.000Z", "other")))
+        }
+
     /** The point of tracking the cached window: a day the cache already covers is
      * answered from Room, so scrubbing back and forth over ground already loaded costs
      * nothing at all. */
