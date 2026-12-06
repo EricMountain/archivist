@@ -212,4 +212,21 @@ class GridPositionTest {
     }
 
     private fun RailPosition.rounded() = copy(progress = Math.round(progress * 1000) / 1000f)
+
+    @Test
+    fun `the grid's key search covers a sliding window of 90 plus 200 either side`() {
+        assertEquals(0 until 290, gridKeySearchRange(0))
+        assertEquals(70 until 560, gridKeySearchRange(295))
+    }
+
+    /** The live walk: index 295 in a list of 433, then a restart reloading 180 photos with
+     * the same photo at 42 -- beyond the grid's own search, so it's ours to put back. */
+    @Test
+    fun `a photo moved beyond the grid's search is found, one within it is left to the grid`() {
+        val ids = List(180) { "p$it" }
+        assertEquals(42, movedBeyondGridSearch(ids, "p42", first = 295))
+        assertNull(movedBeyondGridSearch(ids, "p100", first = 295))
+        assertNull(movedBeyondGridSearch(ids, "p42", first = 42))
+        assertNull(movedBeyondGridSearch(ids, "gone", first = 295))
+    }
 }

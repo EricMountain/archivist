@@ -46,8 +46,36 @@ class TimelineJumpCoordinator
             landOn = key
             landing = key
             landingUnsettled = true
+            // The grid's last position is the place being jumped *away* from.
+            viewport = null
             if (key != null) lastKey = key
         }
+
+        /**
+         * The photo in the middle of what the unfiltered grid last showed, as the grid
+         * itself laid it out — [TimelinePagingSource.getRefreshKey]'s preferred anchor.
+         *
+         * Paging's own `anchorPosition` is merely the last index the UI *read*, and the
+         * grid reads cells it doesn't show. Found live after "Show in timeline"
+         * (2026-12-06, the user's phone): every page loaded above the grid was followed by
+         * reads of rows above the screen (a line at a time, as prefetch does in the
+         * direction of the last scroll), so each restart centred on a photo above the
+         * viewport. Each refresh came back further from what was on screen. When the photos
+         * on screen fell outside it, the grid kept its index and showed newer photos,
+         * which pulled the next anchor further up. The timeline walked
+         * 2018-03 → 2019-07 in seconds, and only a swipe (which reverses the prefetch)
+         * stopped it.
+         *
+         * Cleared by [stageLanding]: a jump leaves the old viewport behind, and the grid
+         * reports the landing's soon enough.
+         */
+        @Volatile private var viewport: TimelineKey? = null
+
+        fun reportViewport(key: TimelineKey) {
+            viewport = key
+        }
+
+        fun viewportKey(): TimelineKey? = viewport
 
         fun consumeLanding(): TimelineKey? = landOn.also { landOn = null }
 

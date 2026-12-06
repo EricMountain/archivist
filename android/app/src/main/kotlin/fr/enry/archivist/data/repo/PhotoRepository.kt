@@ -156,6 +156,9 @@ class PhotoRepository
          * the photo ([TimelineRemoteMediator.reseedAtPhoto]), so it is in the window
          * however many photos its day holds.
          */
+        /** Where the unfiltered grid is, for the next restart — [TimelineJumpCoordinator.viewportKey]. */
+        fun reportViewport(key: TimelineKey) = jumpCoordinator.reportViewport(key)
+
         @OptIn(ExperimentalPagingApi::class)
         suspend fun jumpToPhoto(photo: TimelineKey): JumpOutcome? {
             db.photoDao().getByPhotoId(photo.photoId)?.let { cached ->

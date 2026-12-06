@@ -312,6 +312,47 @@ class TimelinePagingSourceTest {
             assertEquals(TimelineKey("2024-01-03T00:00:00.000Z", "p3"), source.getRefreshKey(state))
         }
 
+    /** The walk after "Show in timeline": Paging's anchor was a row above the screen that
+     * the grid had read but not shown, and every restart centred on it. The grid's own
+     * report of what it shows wins over it. */
+    @Test
+    fun `getRefreshKey re-centres on the photo the grid shows, not the last one it read`() =
+        runTest {
+            seed(p5, p4, p3, p2, p1)
+            jumpCoordinator.reportViewport(TimelineKey("2024-01-02T00:00:00.000Z", "p2"))
+            val readAbove =
+                PagingState(
+                    pages = listOf(PagingSource.LoadResult.Page<TimelineKey, PhotoEntity>(data = listOf(p5, p4, p3, p2, p1), prevKey = null, nextKey = null)),
+                    anchorPosition = 0,
+                    config = config,
+                    leadingPlaceholderCount = 0,
+                )
+
+            val refreshKey = source.getRefreshKey(readAbove)
+            assertEquals(TimelineKey("2024-01-02T00:00:00.000Z", "p2"), refreshKey)
+            // And it stays the one to fall back on when there's no anchor at all.
+            assertEquals(refreshKey, source.getRefreshKey(emptyRefreshState()))
+        }
+
+    /** A jump leaves the old viewport behind: after the landing is consumed, the next
+     * restart follows Paging's anchor again until the grid reports the new place. */
+    @Test
+    fun `a jump drops the reported viewport`() =
+        runTest {
+            jumpCoordinator.reportViewport(TimelineKey("2024-01-01T00:00:00.000Z", "p1"))
+            jumpCoordinator.stageLanding(TimelineKey("2024-01-05T00:00:00.000Z", "p5"))
+            assertEquals(TimelineKey("2024-01-05T00:00:00.000Z", "p5"), source.getRefreshKey(emptyRefreshState()))
+
+            val state =
+                PagingState(
+                    pages = listOf(PagingSource.LoadResult.Page<TimelineKey, PhotoEntity>(data = listOf(p4, p3), prevKey = null, nextKey = null)),
+                    anchorPosition = 1,
+                    config = config,
+                    leadingPlaceholderCount = 0,
+                )
+            assertEquals(TimelineKey("2024-01-03T00:00:00.000Z", "p3"), source.getRefreshKey(state))
+        }
+
     private fun emptyRefreshState() =
         PagingState<TimelineKey, PhotoEntity>(pages = emptyList(), anchorPosition = null, config = config, leadingPlaceholderCount = 0)
 

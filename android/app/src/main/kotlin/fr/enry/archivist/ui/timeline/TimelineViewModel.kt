@@ -288,6 +288,10 @@ class TimelineViewModel
          * present"). Usually free: the scrubs have already loaded this window, so the
          * repository answers from Room.
          */
+        /** The photo in the middle of the unfiltered grid, after each layout — see
+         * [fr.enry.archivist.data.repo.TimelineJumpCoordinator.viewportKey]. */
+        internal fun onViewport(key: TimelineKey) = photoRepository.reportViewport(key)
+
         internal fun onJumpCommitted(position: RailPosition) {
             // Decided at the release, not when the launched jump runs: a filtered rail's
             // release that runs after the filter was cleared must not move the unfiltered
