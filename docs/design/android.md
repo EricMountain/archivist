@@ -585,7 +585,24 @@ backed up yet" badge. So the grid can show photos that exist **only on this phon
   filter is cleared only once that jump has landed, so the filtered grid stays up until
   then rather than the unfiltered one flashing at its old position. If the jump fails
   (offline, and the photo isn't cached), the filter stays, the grid doesn't move, and a
-  toast says the photo's place in the timeline couldn't be loaded.
+  toast says the photo's place in the timeline couldn't be loaded. Each `PREPEND` write
+  restarts the paging source, and every restart re-centres on the photo in the middle of
+  what the grid last laid out. The grid reports that photo; Paging's own `anchorPosition`
+  isn't used for this. Paging's anchor is just the last cell the grid *read*, and the
+  grid also reads cells above the screen, prefetching in the direction of the last
+  scroll. After a jump, restarts centred on those reads walked the timeline forward on
+  their own until a swipe reversed the prefetch. A restart can also shrink the list
+  sharply. For example, 433 photos after the `PREPEND`s came back as 180, with the top
+  photo moving from index 295 to 42. `LazyGridState` only looks for its top photo's key
+  within about 200 items of its old index, so it lost the photo and fell to the end of the
+  list. `KeepGridOnPhoto` (`GridPosition.kt`) puts the grid back on that photo in that
+  case. It stays off while a jump's pin, the stay-at-newest rule, a held rail or a filter
+  is positioning the grid. Paging is told only about cells on screen: a cell renders
+  with `peek`, and after each layout the grid reports its first, last and middle visible
+  cells. Reads from cells the grid composed but didn't show had kept each restart within
+  the prefetch distance of the list's head. That set off another `PREPEND` every few
+  seconds, fetching newer pages untouched all the way to the present. Now a jump fetches
+  a few pages above itself and stops.
 * **Search (places)** — the timeline's `⋮` menu and the place filter (`ui/search/`,
   `ui/timeline/MenuPanel.kt`). Tapping `⋮` grows it into a card (about
   `min(width − 16dp, 360dp)` wide, from the button's corner) holding a "Search places"

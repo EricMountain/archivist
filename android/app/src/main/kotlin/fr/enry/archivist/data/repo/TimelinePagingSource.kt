@@ -77,8 +77,10 @@ class TimelinePagingSource(
         // reliable rather than racing a still-possibly-stale anchor. recordResolvedKey
         // below still runs on it via the shared `also`, same as any other resolution.
         jumpCoordinator.consumeExternalRefreshKey()?.let { return it.also(jumpCoordinator::recordResolvedKey) }
+        // What the grid shows, ahead of what it last read -- see
+        // TimelineJumpCoordinator.viewportKey for the walk the last read caused.
         val anchorKey =
-            state.anchorPosition?.let { anchor ->
+            jumpCoordinator.viewportKey() ?: state.anchorPosition?.let { anchor ->
                 state.closestItemToPosition(anchor)?.let { TimelineKey(it.takenAt, it.photoId) }
             }
         // Falling back to the last resolved key rather than `null` when `anchorPosition`

@@ -111,6 +111,7 @@ import androidx.paging.compose.itemContentType
 import androidx.paging.compose.itemKey
 import coil3.compose.AsyncImage
 import fr.enry.archivist.crypto.EncryptedThumbRef
+import androidx.compose.runtime.snapshots.Snapshot
 import fr.enry.archivist.data.local.db.PhotoEntity
 import fr.enry.archivist.data.local.db.TimelineKey
 import fr.enry.archivist.data.local.db.deviceUri
@@ -137,6 +138,8 @@ import fr.enry.archivist.ui.share.ShareViewModel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.withTimeoutOrNull
 
@@ -472,6 +475,27 @@ fun TimelineScreen(
         // composition, like it, so no frame shows the old position.
         if (staysAtNewest) gridState.requestScrollToItem(0)
 
+        // Tells the paging source where the grid is, for its next restart: the middle
+        // photo of the last layout, which Paging's own anchor (the last cell *read*) isn't
+        // — see TimelineJumpCoordinator.viewportKey. Not while a jump holds the grid: it
+        // is then still showing the list being left, and the landing is the anchor.
+        // The cell's key is checked against the list, so a layout of a list since
+        // replaced reports nothing.
+        LaunchedEffect(gridState, items) {
+            snapshotFlow {
+                if (pinnedJump != null) return@snapshotFlow null
+                val visible = gridState.layoutInfo.visibleItemsInfo
+                val middle = visible.getOrNull(visible.size / 2) ?: return@snapshotFlow null
+                Snapshot.withoutReadObservation {
+                    middle.index
+                        .takeIf { it < items.itemCount }
+                        ?.let(items::peek)
+                        ?.takeIf { it.photoId == middle.key }
+                        ?.let { TimelineKey(it.takenAt, it.photoId) }
+                }
+            }.filterNotNull().distinctUntilChanged().collect(viewModel::onViewport)
+        }
+
         // Plan step 2.12: which photo the detail screen is open on, if any. Plain local
         // state, not a nav-library back stack -- this app has none yet (see MainActivity's
         // own note), same pattern every other screen transition here already uses.
@@ -601,6 +625,7 @@ fun TimelineScreen(
         val shownGrid = if (filterActive) filteredGridState else gridState
         val scrollActive by rememberScrollActivity(shownGrid)
         var railHeld by remember { mutableStateOf(false) }
+        KeepGridOnPhoto(gridState, ids, enabled = pinnedJump == null && !staysAtNewest && !railHeld && !filterActive)
 
         // As for the unfiltered grid's hasStartedLoading, per set of places.
         var filteredStarted by remember(filterKeys) { mutableStateOf(false) }
@@ -1279,6 +1304,32 @@ private fun TimelinePhotoGrid(
         }
     }
 
+    // Paging hears only about cells on screen: the first, last and middle of each layout.
+    // A cell renders with `peek`, which Paging doesn't count; `items[index]` there did.
+    // The grid also composes cells it doesn't show, and those reads were what kept
+    // Paging loading. Found live after "Show in timeline" (2026-12-06, the user's phone):
+    // after each page loaded above, cells near the old top were read again, still within
+    // the prefetch distance of the list's head. That started the next `PREPEND`, so the
+    // timeline fetched newer pages from the server every few seconds, untouched, until it
+    // would have reached the present. The list's size is part of the key, so a restart's
+    // new list hears about the same cells again.
+    LaunchedEffect(gridState, items) {
+        snapshotFlow {
+            val visible = gridState.layoutInfo.visibleItemsInfo
+            val count = items.itemCount
+            if (visible.isEmpty() || count == 0) {
+                null
+            } else {
+                Triple(visible.first().index.coerceAtMost(count - 1), visible.last().index.coerceAtMost(count - 1), count)
+            }
+        }.filterNotNull().distinctUntilChanged().collect { (first, last, _) ->
+            items[first]
+            items[last]
+            // Last, so Paging's anchor is the middle of the screen.
+            items[(first + last) / 2]
+        }
+    }
+
     LazyVerticalGrid(
         columns = GridCells.Fixed(columns),
         state = gridState,
@@ -1297,7 +1348,7 @@ private fun TimelinePhotoGrid(
             span = { index -> GridItemSpan(if (index == 0) lead + 1 else 1) },
             contentType = items.itemContentType { "photo" },
         ) { index ->
-            val photo = items[index]
+            val photo = items.peek(index)
             val cell: @Composable () -> Unit = {
                 if (photo != null) {
                     PhotoCell(
