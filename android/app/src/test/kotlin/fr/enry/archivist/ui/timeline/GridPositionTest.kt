@@ -199,5 +199,17 @@ class GridPositionTest {
         assertNull(carriedLead(emptyList(), 1, 4, ids.subList(0, 5), 4))
     }
 
+    @Test
+    fun `rowStartIndex snaps to the first cell of the row, lead included`() {
+        // 4 columns, no lead: 0-3, 4-7, ...
+        assertEquals(4, rowStartIndex(6, 4, 0))
+        assertEquals(4, rowStartIndex(4, 4, 0))
+        // 4 columns, 3 empty cells before photo 0: row 0 is photo 0 alone, row 1 photos 1-4.
+        assertEquals(-3, rowStartIndex(0, 4, 3))
+        assertEquals(1, rowStartIndex(1, 4, 3))
+        assertEquals(1, rowStartIndex(4, 4, 3))
+        assertEquals(5, rowStartIndex(5, 4, 3))
+    }
+
     private fun RailPosition.rounded() = copy(progress = Math.round(progress * 1000) / 1000f)
 }

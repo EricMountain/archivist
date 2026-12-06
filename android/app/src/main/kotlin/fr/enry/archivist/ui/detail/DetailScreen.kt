@@ -100,6 +100,9 @@ import java.util.Locale
  * from the filtered grid, the filter's loaded photos, live, so a swipe stays inside the
  * filter, an edit or delete shows at once, and reaching the last loaded photo loads the
  * next page ([DetailViewModel.onReachedEnd]). Those photos need not be in `photos` at all.
+ *
+ * [onShowInTimeline], when given (opened from a search), adds "Show in timeline" to the
+ * menu: leave the search and find the current photo in the unfiltered timeline.
  */
 @Composable
 fun DetailScreen(
@@ -107,6 +110,7 @@ fun DetailScreen(
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
     swipeSource: DetailSwipeSource = DetailSwipeSource.Timeline,
+    onShowInTimeline: ((PhotoEntity) -> Unit)? = null,
     viewModel: DetailViewModel = hiltViewModel(),
     shareViewModel: ShareViewModel = hiltViewModel(),
 ) {
@@ -317,6 +321,16 @@ fun DetailScreen(
                             )
                         }
                     } else {
+                        if (onShowInTimeline != null) {
+                            DropdownMenuItem(
+                                text = { Text("Show in timeline") },
+                                enabled = currentPhoto != null,
+                                onClick = {
+                                    showMenu = false
+                                    currentPhoto?.let(onShowInTimeline)
+                                },
+                            )
+                        }
                         // Sharing originals (android.md): this photo's primary rendition.
                         // Needs only the id; the share dialog fetches the detail itself.
                         DropdownMenuItem(

@@ -57,6 +57,7 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
@@ -335,6 +336,49 @@ class TimelineViewModelFilterTest {
             advanceUntilIdle()
             assertEquals(listOf(TimelineMode.UNFILTERED), jumps.map { it.mode })
             verify(filterRepository, never()).localLanding(any(), anyOrNull())
+        }
+
+    @Test
+    fun `show in timeline jumps the unfiltered grid to the photo itself, and keeps the filter`() =
+        runTest(dispatcher) {
+            val landing = TimelineKey("2026-06-30T23:30:00.000Z", "p7")
+            photoRepository.stub { onBlocking { jumpToPhoto(any()) } doReturn JumpOutcome(landing) }
+            val vm = viewModel()
+            collectGrids(vm)
+            val jumps = mutableListOf<JumpLanding>()
+            backgroundScope.launch { vm.jumpCompleted.collect { jumps += it } }
+            vm.onSelectionChanged(state("kyoto"))
+            advanceTimeBy(FILTER_DEBOUNCE_MS + 1)
+            runCurrent()
+
+            // 23:30 UTC at +02:00 is the next local day: the day the grid's headers show.
+            val target = photo("p7", "2026-06-30T23:30:00.000Z", tzOffsetMin = 120)
+            assertTrue(vm.showInTimeline(target))
+            advanceUntilIdle()
+            verify(photoRepository).jumpToPhoto(TimelineKey(target.takenAt, target.photoId))
+            verify(photoRepository, never()).jumpTo(anyOrNull(), any())
+            verify(filterRepository, never()).localLanding(any(), anyOrNull())
+            val jump = jumps.single()
+            assertEquals(TimelineMode.UNFILTERED, jump.mode)
+            assertEquals(landing, jump.landing)
+            assertEquals(TimelineKey(target.takenAt, target.photoId), jump.focus)
+            assertEquals(RailPosition(LocalDate.of(2026, 7, 1)), jump.position)
+            // Clearing is the caller's, once the grid has moved.
+            assertNotNull(vm.activeFilter.value)
+        }
+
+    @Test
+    fun `show in timeline reports a failed jump and doesn't announce one`() =
+        runTest(dispatcher) {
+            photoRepository.stub { onBlocking { jumpToPhoto(any()) } doReturn null }
+            val vm = viewModel()
+            collectGrids(vm)
+            val jumps = mutableListOf<JumpLanding>()
+            backgroundScope.launch { vm.jumpCompleted.collect { jumps += it } }
+            runCurrent()
+            assertFalse(vm.showInTimeline(photo("p7", "2026-07-01T12:00:00.000Z")))
+            advanceUntilIdle()
+            assertTrue(jumps.isEmpty())
         }
 
     @Test
