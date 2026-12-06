@@ -597,7 +597,12 @@ backed up yet" badge. So the grid can show photos that exist **only on this phon
   within about 200 items of its old index, so it lost the photo and fell to the end of the
   list. `KeepGridOnPhoto` (`GridPosition.kt`) puts the grid back on that photo in that
   case. It stays off while a jump's pin, the stay-at-newest rule, a held rail or a filter
-  is positioning the grid.
+  is positioning the grid. Paging is told only about cells on screen: a cell renders
+  with `peek`, and after each layout the grid reports its first, last and middle visible
+  cells. Reads from cells the grid composed but didn't show had kept each restart within
+  the prefetch distance of the list's head. That set off another `PREPEND` every few
+  seconds, fetching newer pages untouched all the way to the present. Now a jump fetches
+  a few pages above itself and stops.
 * **Search (places)** — the timeline's `⋮` menu and the place filter (`ui/search/`,
   `ui/timeline/MenuPanel.kt`). Tapping `⋮` grows it into a card (about
   `min(width − 16dp, 360dp)` wide, from the button's corner) holding a "Search places"

@@ -1304,6 +1304,32 @@ private fun TimelinePhotoGrid(
         }
     }
 
+    // Paging hears only about cells on screen: the first, last and middle of each layout.
+    // A cell renders with `peek`, which Paging doesn't count; `items[index]` there did.
+    // The grid also composes cells it doesn't show, and those reads were what kept
+    // Paging loading. Found live after "Show in timeline" (2026-12-06, the user's phone):
+    // after each page loaded above, cells near the old top were read again, still within
+    // the prefetch distance of the list's head. That started the next `PREPEND`, so the
+    // timeline fetched newer pages from the server every few seconds, untouched, until it
+    // would have reached the present. The list's size is part of the key, so a restart's
+    // new list hears about the same cells again.
+    LaunchedEffect(gridState, items) {
+        snapshotFlow {
+            val visible = gridState.layoutInfo.visibleItemsInfo
+            val count = items.itemCount
+            if (visible.isEmpty() || count == 0) {
+                null
+            } else {
+                Triple(visible.first().index.coerceAtMost(count - 1), visible.last().index.coerceAtMost(count - 1), count)
+            }
+        }.filterNotNull().distinctUntilChanged().collect { (first, last, _) ->
+            items[first]
+            items[last]
+            // Last, so Paging's anchor is the middle of the screen.
+            items[(first + last) / 2]
+        }
+    }
+
     LazyVerticalGrid(
         columns = GridCells.Fixed(columns),
         state = gridState,
@@ -1322,7 +1348,7 @@ private fun TimelinePhotoGrid(
             span = { index -> GridItemSpan(if (index == 0) lead + 1 else 1) },
             contentType = items.itemContentType { "photo" },
         ) { index ->
-            val photo = items[index]
+            val photo = items.peek(index)
             val cell: @Composable () -> Unit = {
                 if (photo != null) {
                     PhotoCell(
