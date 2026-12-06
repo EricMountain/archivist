@@ -573,7 +573,9 @@ private const val DRAG_SPEED_SMOOTHING_MS = 40f
  * lens changing, without overshoot. */
 private val RAIL_LENS_SPRING = spring<Float>(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMedium)
 
-private val HIT_TARGET_WIDTH = 148.dp
+/** The rail's touch strip along the end edge. Internal: a selection sweep never starts in
+ * it ([dragToSelect]), so a long press there is always the rail's. */
+internal val HIT_TARGET_WIDTH = 148.dp
 // Wide enough that a tick label — drawn growing left from just past the touch strip,
 // see TimelineRail — fits entirely within the rail's own background rather than
 // spilling out past its left edge onto plain, untinted screen: HIT_TARGET_WIDTH (48dp)

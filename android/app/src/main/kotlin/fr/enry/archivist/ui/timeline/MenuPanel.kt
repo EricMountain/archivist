@@ -15,6 +15,7 @@ import androidx.compose.animation.slideIn
 import androidx.compose.animation.slideOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -25,6 +26,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -42,6 +44,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -52,6 +56,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import fr.enry.archivist.R
 import fr.enry.archivist.ui.search.OverlayEvent
 import fr.enry.archivist.ui.search.OverlayMode
 import fr.enry.archivist.ui.search.PlaceFilter
@@ -90,8 +95,9 @@ private fun <T> menuTween(): FiniteAnimationSpec<T> = tween(MENU_ANIMATION_MS)
 /**
  * Timeline place filter step 4: the floating `⋮` menu (states A–C, see
  * [fr.enry.archivist.ui.search.reduceOverlay]). In A it is the 40 dp `⋮` button. In B the
- * button grows into a card anchored top-end: the "Search places" field, unfocused, then
- * the menu entries (Settings). In C the field has focus, the entries fade out (150 ms),
+ * button grows into a card anchored top-end: a row of actions (Share, which enters
+ * selection mode, and the gear for Settings, in the corner `⋮` was in), then the search
+ * fields, unfocused. In C a field has focus, the actions fade out (150 ms),
  * the card widens to the whole top band, and [panel] (the suggestions) shows below the
  * field.
  *
@@ -206,6 +212,19 @@ private fun MenuCard(
         modifier = Modifier.width(cardWidth).semantics { traversalIndex = -1f },
     ) {
         Column(Modifier.animateContentSize(menuTween())) {
+            AnimatedVisibility(
+                visible = !searching,
+                enter = fadeIn(menuTween()) + expandVertically(menuTween()),
+                exit = fadeOut(menuTween()) + shrinkVertically(menuTween()),
+            ) {
+                Row(
+                    Modifier.fillMaxWidth().padding(top = 4.dp, end = 4.dp, start = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.End),
+                ) {
+                    MenuAction(R.drawable.ic_share, "Share photos", MenuTags.SHARE) { onEvent(OverlayEvent.SharePicked) }
+                    MenuAction(R.drawable.ic_settings, "Settings", MenuTags.SETTINGS) { onEvent(OverlayEvent.SettingsPicked) }
+                }
+            }
             PlaceSearchField(
                 query = query,
                 onQueryChange = onQueryChange,
@@ -229,15 +248,6 @@ private fun MenuCard(
                 status = notes.status,
                 modifier = Modifier.fillMaxWidth().padding(8.dp),
             )
-            AnimatedVisibility(
-                visible = !searching,
-                enter = fadeIn(menuTween()) + expandVertically(menuTween()),
-                exit = fadeOut(menuTween()) + shrinkVertically(menuTween()),
-            ) {
-                Column {
-                    MenuEntry("Settings") { onEvent(OverlayEvent.SettingsPicked) }
-                }
-            }
             if (searching) panel()
         }
     }
@@ -251,20 +261,35 @@ internal data class NoteFieldState(
     val status: String? = null,
 )
 
+/** Test tags for the card's actions. */
+object MenuTags {
+    const val SHARE = "menu-share"
+    const val SETTINGS = "menu-settings"
+}
+
+/** One of B's actions: a [MENU_BUTTON_SIZE] round button with an icon, like `⋮` itself. */
 @Composable
-private fun MenuEntry(
+private fun MenuAction(
+    icon: Int,
     label: String,
+    tag: String,
     onClick: () -> Unit,
 ) {
-    Text(
-        label,
-        style = MaterialTheme.typography.bodyLarge,
-        modifier =
-            Modifier
-                .fillMaxWidth()
-                .clickable(role = Role.Button, onClick = onClick)
-                .padding(horizontal = 20.dp, vertical = 14.dp),
-    )
+    Box(
+        Modifier
+            .size(MENU_BUTTON_SIZE)
+            .clip(CircleShape)
+            .clickable(role = Role.Button, onClickLabel = label, onClick = onClick)
+            .testTag(tag),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            painterResource(icon),
+            contentDescription = label,
+            tint = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.size(22.dp),
+        )
+    }
 }
 
 /**

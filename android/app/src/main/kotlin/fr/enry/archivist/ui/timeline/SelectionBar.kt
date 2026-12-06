@@ -54,13 +54,16 @@ internal class GridSelectionHooks(
 )
 
 /**
- * Long-press a cell to select it (entering selection mode), and keep the finger down to
- * sweep: every photo between the pressed one and the finger joins the selection the press
- * started from. [photoIdAt] maps a grid index to its photo, null for anything else (a
- * placeholder, the Retry cell). Both lambdas are read at gesture time, so the caller
- * passes ones backed by `rememberUpdatedState` and the detector never restarts mid-drag.
- * No auto-scroll at the grid's edges: a selection longer than a screen is built by
- * sweeping, scrolling, and tapping or sweeping again.
+ * In selection mode, long-press a cell and keep the finger down to sweep: every photo
+ * between the pressed one and the finger joins the selection the press started from.
+ * Outside selection mode a long press does nothing here (it used to enter selection mode,
+ * which fought the rail for the same long press). A press in the rail's touch strip
+ * ([HIT_TARGET_WIDTH] along the right edge, as the rail measures it) is left to the rail
+ * even in selection mode. [photoIdAt] maps a grid index to its photo, null for anything
+ * else (a placeholder, the Retry cell). Both lambdas are read at gesture time, so the
+ * caller passes ones backed by `rememberUpdatedState` and the detector never restarts
+ * mid-drag. No auto-scroll at the grid's edges: a selection longer than a screen is built
+ * by sweeping, scrolling, and tapping or sweeping again.
  */
 internal fun Modifier.dragToSelect(
     gridState: LazyGridState,
@@ -76,9 +79,10 @@ internal fun Modifier.dragToSelect(
         var anchor = -1
         detectDragGesturesAfterLongPress(
             onDragStart = { offset ->
+                val inRailStrip = offset.x >= size.width - HIT_TARGET_WIDTH.toPx()
                 val index = gridState.indexAt(offset)
                 val id = index?.let(photoIdAt)
-                if (index == null || id == null) {
+                if (!hooks().selection.active || inRailStrip || index == null || id == null) {
                     anchor = -1
                 } else {
                     anchor = index
@@ -88,20 +92,22 @@ internal fun Modifier.dragToSelect(
                 }
             },
             onDrag = { change, _ ->
-                change.consume()
                 if (anchor >= 0) {
+                    change.consume()
                     gridState.indexAt(change.position)?.let { index ->
                         hooks().onSweep(base, sweptIndices(anchor, index).mapNotNull(photoIdAt))
                     }
                 }
             },
+            // Only a sweep that started says it ended: a long press ignored above never
+            // turned the grid's scrolling off, nor armed the swallowed tap.
             onDragEnd = {
+                if (anchor >= 0) onSweeping(false)
                 anchor = -1
-                onSweeping(false)
             },
             onDragCancel = {
+                if (anchor >= 0) onSweeping(false)
                 anchor = -1
-                onSweeping(false)
             },
         )
     }
@@ -137,7 +143,7 @@ internal class GridSelectionGestures(
 /**
  * The selection gestures for one grid (share-originals step 6), shared by the timeline
  * and `SelectionUiTest` so the test drives the real wiring:
- * * long press, and long press then drag, through [dragToSelect];
+ * * in selection mode, long press then drag, through [dragToSelect];
  * * the grid's own scrolling off while sweeping, or it takes the drag over;
  * * the tap that ends a long press swallowed: lifting that finger would otherwise
  *   "tap" the cell and toggle the photo straight back off. The flag resets at every
@@ -205,8 +211,9 @@ internal fun SelectionBadge(
 }
 
 /**
- * The top band in selection mode: `✕`, "3 selected", Share, on the same translucent
- * surface as `⋮` and the filter chip, which it replaces while a selection exists.
+ * The top band in selection mode: `✕`, "3 selected" ("Select photos" before the first),
+ * Share (off until something is selected), on the same translucent surface as `⋮` and the
+ * filter chip, which it replaces while in selection mode.
  */
 @Composable
 internal fun SelectionBar(
@@ -231,11 +238,15 @@ internal fun SelectionBar(
                     modifier = Modifier.testTag(SelectionTags.CLEAR).semantics { contentDescription = "Clear selection" },
                 ) { Text("✕") }
                 Text(
-                    "${selection.ids.size} selected",
+                    if (selection.ids.isEmpty()) "Select photos" else "${selection.ids.size} selected",
                     style = MaterialTheme.typography.titleSmall,
                     modifier = Modifier.weight(1f).testTag(SelectionTags.COUNT),
                 )
-                TextButton(onClick = onShare, modifier = Modifier.testTag(SelectionTags.SHARE)) { Text("Share") }
+                TextButton(
+                    onClick = onShare,
+                    enabled = selection.ids.isNotEmpty(),
+                    modifier = Modifier.testTag(SelectionTags.SHARE),
+                ) { Text("Share") }
             }
             if (selection.capped) {
                 Text(

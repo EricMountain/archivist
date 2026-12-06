@@ -62,8 +62,11 @@ sealed interface OverlayEvent {
     /** The keyboard's Search action in C. */
     data object ImeSearch : OverlayEvent
 
-    /** Picked "Settings" in B. */
+    /** Picked the gear (Settings) in B. */
     data object SettingsPicked : OverlayEvent
+
+    /** Picked Share in B: selection mode, for sharing originals. */
+    data object SharePicked : OverlayEvent
 
     /** System Back. [keyboardOpen]: the IME is showing (it takes that Back itself). */
     data class Back(val keyboardOpen: Boolean) : OverlayEvent
@@ -88,6 +91,9 @@ enum class OverlayEffect {
 
     /** Open the Settings screen. */
     OPEN_SETTINGS,
+
+    /** Enter the timeline's selection mode, nothing selected yet. */
+    START_SELECTION,
 }
 
 /**
@@ -164,6 +170,13 @@ fun reduceOverlay(
         OverlayEvent.SettingsPicked ->
             if (mode == OverlayMode.EXPANDED) {
                 OverlayTransition(OverlayMode.COLLAPSED, setOf(OverlayEffect.OPEN_SETTINGS))
+            } else {
+                unchanged
+            }
+
+        OverlayEvent.SharePicked ->
+            if (mode == OverlayMode.EXPANDED) {
+                OverlayTransition(OverlayMode.COLLAPSED, setOf(OverlayEffect.START_SELECTION))
             } else {
                 unchanged
             }

@@ -12,6 +12,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.longClick
@@ -21,6 +23,7 @@ import androidx.compose.ui.test.performTouchInput
 import fr.enry.archivist.data.local.db.AssetStatus
 import fr.enry.archivist.data.local.db.PhotoEntity
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -89,34 +92,73 @@ class SelectionUiTest {
     }
 
     @Test
-    fun longPressSelectsWithoutOpening_thenTapsToggle() {
+    fun longPressOutsideSelectionModeDoesNotSelect() {
         setGrid()
         composeRule.onNodeWithTag("p4").performTouchInput { longClick() }
         composeRule.waitForIdle()
-        assertEquals(setOf("p4"), selection.ids)
-        assertTrue("the long press must not also open the photo", opened.isEmpty())
-        composeRule.onNodeWithTag(SelectionTags.COUNT).assertTextEquals("1 selected")
+        // Selection mode comes only from the menu's Share: a long press is just a slow tap
+        // (in the app, on the rail's strip, the rail takes it and consumes the lift).
+        assertFalse(selection.active)
+        assertEquals(listOf("p4"), opened)
+    }
+
+    @Test
+    fun selectionModeStartsEmpty_thenTapsToggle() {
+        selection = startSelection()
+        setGrid()
+        composeRule.onNodeWithTag(SelectionTags.COUNT).assertTextEquals("Select photos")
+        composeRule.onNodeWithTag(SelectionTags.SHARE).assertIsNotEnabled()
 
         composeRule.onNodeWithTag("p7").performClick()
         composeRule.onNodeWithTag("p4").performClick()
         composeRule.waitForIdle()
-        assertEquals(setOf("p7"), selection.ids)
+        assertEquals(setOf("p7", "p4"), selection.ids)
         assertTrue(opened.isEmpty())
+        composeRule.onNodeWithTag(SelectionTags.COUNT).assertTextEquals("2 selected")
+        composeRule.onNodeWithTag(SelectionTags.SHARE).assertIsEnabled()
+
+        // Deselecting the last photo stays in selection mode.
+        composeRule.onNodeWithTag("p7").performClick()
+        composeRule.onNodeWithTag("p4").performClick()
+        composeRule.waitForIdle()
+        assertTrue(selection.active)
+        composeRule.onNodeWithTag(SelectionTags.COUNT).assertTextEquals("Select photos")
 
         composeRule.onNodeWithTag(SelectionTags.CLEAR).performClick()
         composeRule.waitForIdle()
-        assertEquals(emptySet<String>(), selection.ids)
+        assertFalse(selection.active)
         composeRule.onNodeWithTag("p1").performClick()
         assertEquals(listOf("p1"), opened)
     }
 
     @Test
     fun longPressAndDragSweepsARange() {
+        selection = startSelection()
         setGrid()
         // From p3 (row 1, col 0) down to p8 (row 2, col 2): p3..p8 in grid order.
-        val start = composeRule.onNodeWithTag("p3").fetchSemanticsNode().boundsInRoot.center
-        val end = composeRule.onNodeWithTag("p8").fetchSemanticsNode().boundsInRoot.center
-        composeRule.onNodeWithTag("p3").performTouchInput {
+        sweep("p3", "p8")
+        assertEquals(setOf("p3", "p4", "p5", "p6", "p7", "p8"), selection.ids)
+        assertTrue(opened.isEmpty())
+    }
+
+    @Test
+    fun sweepNeverStartsInTheRailStrip() {
+        selection = startSelection()
+        setGrid()
+        // p5 is in the last column, inside HIT_TARGET_WIDTH of the right edge: that long
+        // press belongs to the rail, so nothing is swept (and the moved lift isn't a tap).
+        sweep("p5", "p11")
+        assertEquals(emptySet<String>(), selection.ids)
+    }
+
+    /** Long press on [from], then drag to [to] and lift. */
+    private fun sweep(
+        from: String,
+        to: String,
+    ) {
+        val start = composeRule.onNodeWithTag(from).fetchSemanticsNode().boundsInRoot.center
+        val end = composeRule.onNodeWithTag(to).fetchSemanticsNode().boundsInRoot.center
+        composeRule.onNodeWithTag(from).performTouchInput {
             down(center)
             advanceEventTime(viewConfiguration.longPressTimeoutMillis + 100)
             val delta = end - start
@@ -124,7 +166,5 @@ class SelectionUiTest {
             up()
         }
         composeRule.waitForIdle()
-        assertEquals(setOf("p3", "p4", "p5", "p6", "p7", "p8"), selection.ids)
-        assertTrue(opened.isEmpty())
     }
 }

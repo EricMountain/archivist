@@ -115,7 +115,9 @@ action shares exactly that rendition.
 **Files:** `ui/timeline/TimelineScreen.kt`, `TimelineViewModel.kt`, a new
 `ui/timeline/SelectionBar.kt`.
 
-**Details:** long-press enters selection mode with that photo; tap toggles; long-press
+**Details:** (changed 2026-12-06: Share in the `⋮` menu enters selection mode, empty,
+and long-press no longer does, because it fought the rail's long press; see android.md
+"Selecting".) long-press enters selection mode with that photo; tap toggles; long-press
 then drag selects the swept range; check badge, slight shrink; previews stop; the
 selection bar (`✕`, "N selected", Share) replaces the chip and `⋮`; Back and `✕` clear;
 works in filter mode; cap 100 with a message. (A photo deleted elsewhere while selected

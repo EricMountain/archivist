@@ -11,6 +11,7 @@ import fr.enry.archivist.ui.search.OverlayEffect.FOCUS_FIELD
 import fr.enry.archivist.ui.search.OverlayEffect.HIDE_KEYBOARD
 import fr.enry.archivist.ui.search.OverlayEffect.OPEN_SETTINGS
 import fr.enry.archivist.ui.search.OverlayEffect.REVALIDATE
+import fr.enry.archivist.ui.search.OverlayEffect.START_SELECTION
 import fr.enry.archivist.ui.search.OverlayMode.COLLAPSED
 import fr.enry.archivist.ui.search.OverlayMode.EXPANDED
 import fr.enry.archivist.ui.search.OverlayMode.SEARCHING
@@ -126,6 +127,14 @@ class PlaceSearchStateTest {
     @Test
     fun `Settings in B collapses the card and opens Settings`() {
         assertEquals(t(COLLAPSED, setOf(OPEN_SETTINGS)), reduceOverlay(EXPANDED, false, OverlayEvent.SettingsPicked))
+    }
+
+    @Test
+    fun `Share in B collapses the card and starts selecting`() {
+        assertEquals(t(COLLAPSED, setOf(START_SELECTION)), reduceOverlay(EXPANDED, true, OverlayEvent.SharePicked))
+        // The actions are hidden in C and A: nothing to pick.
+        assertFalse(reduceOverlay(SEARCHING, false, OverlayEvent.SharePicked).consumed)
+        assertFalse(reduceOverlay(COLLAPSED, false, OverlayEvent.SharePicked).consumed)
     }
 
     @Test

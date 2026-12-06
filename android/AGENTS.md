@@ -517,6 +517,12 @@ uses, sidestepping the Robolectric+JUnit5 incompatibility above entirely (`creat
 needs no Hilt/Activity for a plain `@Composable` under test — see that file for the
 pattern). `./gradlew :app:compileDebugAndroidTestKotlin` confirms it compiles.
 
+**Update 2026-12-06:** no longer true of `Pixel_9a`, which now reports Android 17:
+`SelectionUiTest` (`longClick`, `performClick`, multi-step `performTouchInput`) passed 4/4
+on it via `ANDROID_SERIAL=emulator-5554 ./gradlew :app:connectedDebugAndroidTest
+-Pandroid.testInstrumentationRunnerArguments.class=…`. The `Pixel_8a` wasn't retried (it
+holds the dev session, so never run `connectedDebugAndroidTest` on it). The original note:
+
 **This environment's two local AVDs (`Pixel_8a`, `Pixel_9a`, both `android-37.1` —
 a bleeding-edge preview image, not a stable release) can't actually *run* a Compose UI
 test that touches the screen.** `performTouchInput`/`performClick` route through

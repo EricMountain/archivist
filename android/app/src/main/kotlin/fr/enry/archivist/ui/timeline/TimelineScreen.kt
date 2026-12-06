@@ -582,6 +582,7 @@ fun TimelineScreen(
                         keyboard?.hide()
                     }
                     OverlayEffect.OPEN_SETTINGS -> showSettings = true
+                    OverlayEffect.START_SELECTION -> viewModel.startSelecting()
                 }
             }
         }
@@ -607,9 +608,9 @@ fun TimelineScreen(
         // With the keyboard open, the IME takes Back itself (it closes the keyboard).
         BackHandler(enabled = overlayHandlesBack(overlayMode, filterActive)) { dispatch(OverlayEvent.Back(imeVisible)) }
 
-        // Sharing originals (android.md): long-press selects, and while anything is
-        // selected a tap toggles instead of opening the photo. Registered after the
-        // overlay's handler so Back clears the selection first.
+        // Sharing originals (android.md): Share in the `⋮` menu enters selection mode, and
+        // in it a tap toggles instead of opening the photo. Registered after the overlay's
+        // handler so Back leaves selection mode first.
         val photoSelection by viewModel.photoSelection.collectAsStateWithLifecycle()
         val shareViewModel: ShareViewModel = hiltViewModel()
         val shareState by shareViewModel.state.collectAsStateWithLifecycle()

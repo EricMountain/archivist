@@ -8,13 +8,18 @@ import org.junit.jupiter.api.Test
 /** Share-originals plan step 6: the selection reducer. */
 class PhotoSelectionTest {
     @Test
-    fun `toggling adds and removes, and the last removal leaves selection mode`() {
-        val one = PhotoSelection().toggle("a")
+    fun `selection mode starts empty, and the last removal stays in it`() {
+        assertFalse(PhotoSelection().active)
+        val started = startSelection()
+        assertTrue(started.active)
+        assertEquals(emptySet<String>(), started.ids)
+        val one = started.toggle("a")
         assertTrue(one.active)
         val two = one.toggle("b")
         assertEquals(listOf("a", "b"), two.ids.toList())
         val back = two.toggle("a").toggle("b")
-        assertFalse(back.active)
+        assertTrue(back.active)
+        assertEquals(emptySet<String>(), back.ids)
     }
 
     @Test
@@ -23,6 +28,7 @@ class PhotoSelectionTest {
         val refused = full.toggle("c", cap = 2)
         assertEquals(setOf("a", "b"), refused.ids)
         assertTrue(refused.capped)
+        assertTrue(refused.active)
         // Removing still works at the cap, and clears the flag.
         val removed = refused.toggle("a", cap = 2)
         assertEquals(setOf("b"), removed.ids)
@@ -33,6 +39,7 @@ class PhotoSelectionTest {
     fun `a sweep adds to the selection it started from and can shrink back`() {
         val base = setOf("x")
         assertEquals(listOf("x", "a", "b", "c"), sweepSelection(base, listOf("a", "b", "c")).ids.toList())
+        assertTrue(sweepSelection(emptySet(), emptyList()).active)
         // Finger moved back: only the sweep shrinks, base stays.
         assertEquals(listOf("x", "a"), sweepSelection(base, listOf("a")).ids.toList())
         // Sweeping over an already-selected photo keeps it once.
