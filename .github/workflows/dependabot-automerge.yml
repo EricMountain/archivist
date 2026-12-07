@@ -12,9 +12,8 @@ name: Dependabot automerge
 #
 # Majors stay open for a human. So do Terraform updates, whatever their size: a
 # provider bump only takes effect through `make deploy` (D3), so merging one
-# automatically would just leave it unapplied. And pip updates: they only touch the
-# operator tools under tools/, whose Python no CI job runs, so the required checks
-# would pass without testing anything.
+# automatically would just leave it unapplied. pip updates do automerge: they only
+# touch the operator tools under tools/, which backend-ci's `tools` job tests.
 #
 # `pull_request`, never `pull_request_target`: this workflow must not run with write
 # access in the context of untrusted PR code.
@@ -42,8 +41,7 @@ jobs:
         if: >-
           (steps.metadata.outputs.update-type == 'version-update:semver-minor' ||
            steps.metadata.outputs.update-type == 'version-update:semver-patch') &&
-          steps.metadata.outputs.package-ecosystem != 'terraform' &&
-          steps.metadata.outputs.package-ecosystem != 'pip'
+          steps.metadata.outputs.package-ecosystem != 'terraform'
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           # app-id is deprecated in favour of client-id in v3, but still accepted; it

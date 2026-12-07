@@ -2,7 +2,8 @@ name: Backend CI
 
 # Plan steps 3.15/3.16 (docs/plans/03-automated-updates.md). Typecheck, unit and
 # integration tests (DynamoDB Local + RustFS via tools/local-infra.sh), the Lambda
-# bundle, and a Terraform fmt/validate that needs no AWS access.
+# bundle, a Terraform fmt/validate that needs no AWS access, and a smoke test of the
+# Python tools under tools/ (the check that lets Dependabot's pip PRs automerge).
 #
 # The required check is the `backend-ci-ok` gate job, not the individual jobs: on a PR
 # that touches nothing backend-related those are skipped, and a skipped job never
@@ -27,6 +28,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       backend: ${{ steps.diff.outputs.backend }}
+      tools: ${{ steps.diff.outputs.tools }}
     steps:
       # The compare API needs only contents: read and no checkout. It lists at most
       # 300 files; at that size, or on any API error, assume everything changed.
@@ -40,12 +42,14 @@ jobs:
         run: |
           if [ "$EVENT" != pull_request ]; then
             echo "backend=true" >> "$GITHUB_OUTPUT"
+            echo "tools=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           if ! files=$(gh api "repos/$REPO/compare/$BASE...$HEAD" \
               --jq 'if (.files | length) >= 300 then error("too many files") else .files[].filename end'); then
             echo "::notice::Couldn't list the PR's changed files; running everything."
             echo "backend=true" >> "$GITHUB_OUTPUT"
+            echo "tools=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           if printf '%s\n' "$files" | grep -qE '^(src/|test/|scripts/|terraform/|package(-lock)?\.json$|tsconfig[^/]*\.json$|vitest\.config\.ts$|\.nvmrc$|Makefile$|tools/local-infra\.sh$|\.github/workflows/backend-ci\.yml$)'; then
@@ -53,6 +57,15 @@ jobs:
           else
             echo "No backend files changed."
             echo "backend=false" >> "$GITHUB_OUTPUT"
+          fi
+          # Python sources and requirements anywhere under tools/, the test data the
+          # import tool's suite reads (testdata/ vectors, geopack fixtures), the icon
+          # SVGs the icon check converts, and this check's own files.
+          if printf '%s\n' "$files" | grep -qE '^(tools/.*(\.py|requirements\.txt|\.json|\.bin)$|tools/test-python-tools\.sh$|testdata/|assets/vanishing-A-icon/|\.github/workflows/backend-ci\.yml$)'; then
+            echo "tools=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "No Python tool files changed."
+            echo "tools=false" >> "$GITHUB_OUTPUT"
           fi
 
   test:
@@ -105,10 +118,31 @@ jobs:
           terraform -chdir=terraform/bootstrap init -backend=false -input=false
           terraform -chdir=terraform/bootstrap validate
 
+  # The operator tools under tools/ aren't deployed, so this job doesn't gate the deploy
+  # jobs below; it gates backend-ci-ok, which is what lets pip PRs automerge.
+  tools:
+    needs: changes
+    if: needs.changes.outputs.tools == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # 3.14 like the tools' own venvs: tink has no wheels for newer versions yet. No pip
+      # cache, for the same reason the Node job has none.
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
+
+      - run: ./tools/test-python-tools.sh
+        env:
+          PYTHON: python
+
   # The one required check (step 3.17). Passes when every job it needs succeeded or
   # was skipped; fails on failure or cancellation.
   backend-ci-ok:
-    needs: [changes, test, terraform]
+    needs: [changes, test, terraform, tools]
     if: always()
     runs-on: ubuntu-latest
     steps:
@@ -215,7 +249,7 @@ jobs:
   # the open one. Not for PRs: a red PR is already visible on the PR. Skips, including
   # the infrastructure guard, aren't failures and open nothing.
   report-failure:
-    needs: [changes, test, terraform, backend-ci-ok, deploy-dev, deploy-prod]
+    needs: [changes, test, terraform, tools, backend-ci-ok, deploy-dev, deploy-prod]
     if: failure() && github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
