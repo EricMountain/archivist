@@ -82,3 +82,23 @@ updates:
       terraform-minor-patch:
         patterns: ["*"]
         update-types: [minor, patch]
+
+  # The operator tools under tools/. Nothing here is deployed; backend-ci's `tools` job
+  # (tools/test-python-tools.sh) is the check a minor/patch PR automerges on. Listing the
+  # directories also keeps their dependency graph entries current: without a Dependabot
+  # job here, the snapshot from an old security-update run is never replaced, and the
+  # graph keeps reporting versions the files no longer pin.
+  - package-ecosystem: pip
+    directories: ["/tools", "/tools/gen-vectors", "/tools/geopack", "/tools/import-from-local"]
+    schedule:
+      interval: weekly
+      day: saturday
+      time: "05:00"
+      timezone: Etc/UTC
+    cooldown:
+      default-days: 3
+    open-pull-requests-limit: 5
+    groups:
+      pip-minor-patch:
+        patterns: ["*"]
+        update-types: [minor, patch]

@@ -1,5 +1,5 @@
 .PHONY: install build test typecheck deploy deploy-dev plan-dev clean \
-	test-infra-up test-infra-down test-infra-status test-integration \
+	test-infra-up test-infra-down test-infra-status test-integration test-tools \
 	teardown-load-test-dev backfill-histogram backfill-histogram-dev \
 	backfill-places backfill-places-dev geo-build geo-publish geo-publish-dev geo-prune geo-prune-dev
 
@@ -35,6 +35,11 @@ test-infra-status:
 # cheap, not a fresh docker pull/boot every time.
 test-integration: install test-infra-up
 	@eval "$$(./tools/local-infra.sh env)" && npm run typecheck && npm run test
+
+# The Python tools under tools/, in fresh venvs from their requirements.txt files: the
+# check CI's `tools` job runs. Needs python3.14 (or PYTHON=...).
+test-tools:
+	./tools/test-python-tools.sh
 
 # Terraform must never be run against a stale build. This is the only supported
 # entry point for a deploy — never `terraform apply` on its own.

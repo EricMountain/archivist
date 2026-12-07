@@ -12,7 +12,8 @@ name: Dependabot automerge
 #
 # Majors stay open for a human. So do Terraform updates, whatever their size: a
 # provider bump only takes effect through `make deploy` (D3), so merging one
-# automatically would just leave it unapplied.
+# automatically would just leave it unapplied. pip updates do automerge: they only
+# touch the operator tools under tools/, which backend-ci's `tools` job tests.
 #
 # `pull_request`, never `pull_request_target`: this workflow must not run with write
 # access in the context of untrusted PR code.

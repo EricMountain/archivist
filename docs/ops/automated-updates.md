@@ -389,6 +389,13 @@ but the GitHub Release job failed, re-run just that job.
 - **A Terraform update**, of any size. A provider bump only takes effect through
   `make deploy`, so these never automerge. Merge it, then run `make deploy-dev` and
   `make deploy`. Until you do, every Lambda deploy skips with the warning above.
+- **A pip update** only touches the operator tools under `tools/`. Minor and patch
+  updates automerge once backend-ci's `tools` job passes. That job runs
+  `tools/test-python-tools.sh` (locally: `make test-tools`, with `python3.14`): the
+  geopack and import-tool test suites, `gen-vectors/generate.py` (into a scratch copy;
+  it checks every case it writes), and the icon converter on the `vanishing-A` SVGs.
+  It's a smoke test. A pip major stays open like any major: run the affected tool by
+  hand on real input before merging.
 - **Red CI.** It stays open and needs a human; no issue is opened for it. Usually the
   cleanest fix is a separate PR to `main` that makes the update possible (for example a
   `compileSdk` bump a new AndroidX library requires, or taking one awkward library out of
