@@ -21,3 +21,4 @@ rootProject.name = "archivist"
 
 include(":app")
 include(":core:crypto")
+include(":smoketest")
