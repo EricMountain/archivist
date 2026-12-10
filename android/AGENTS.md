@@ -405,6 +405,8 @@ this guard, `assembleRelease` will start failing outright for anyone without a P
 service account, which looks like an unrelated build break, not a publishing config
 issue.
 
+**GPP acts on every non-debuggable variant, not just `release`.** Adding the `minified` build type (R8 smoke test) made `:app:publishBundle` also run `processMinifiedVersionCodes`/`publishMinifiedBundle`, which failed the release with `404 Package not found: fr.enry.archivist.minified`. Fixed with `android { playConfigs { register("minified") { enabled.set(false) } } }`. Any new non-debuggable build type needs the same. Check without touching Play: `ANDROID_PUBLISHER_CREDENTIALS='<any JSON>' ./gradlew :app:publishBundle --dry-run` must list only `*Release*` publish tasks.
+
 **`ANDROID_PUBLISHER_CREDENTIALS` is the credentials file's *contents*, not a path to
 it** — the opposite of the more commonly-repeated claim online (GPP's README wording is
 genuinely ambiguous on this point). Confirmed against the plugin's own runtime error:
