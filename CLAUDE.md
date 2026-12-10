@@ -22,6 +22,9 @@ in the Terraform or the app may hardcode a domain, account or region. See
 * `docs/design/crypto-format.md` — the wire format spec: object encryption, key
   wrapping, byte-range arithmetic, and the conformance vectors every client must pass.
   Authoritative over prose in `design.md` wherever the two describe bytes.
+* `docs/design/crypto-status.md` — dated snapshot of every algorithm in use (app, infra,
+  CI, vendors), rated against post-quantum guidance, with prioritized gaps. Doubles as
+  the CBOM: update it whenever a crypto choice changes.
 * `docs/design/sample-data.md` — worked example of ~8 assets as actual DynamoDB rows,
   plus every access pattern as a real query against those rows.
 * `docs/design/android.md` — design and tech stack for **Archivist**, the Android
@@ -37,6 +40,10 @@ in the Terraform or the app may hardcode a domain, account or region. See
 * `docs/ops/` — operator runbooks: step-by-step, command-verified how-tos for running a
   deployed instance (e.g. `create-user.md`). Different job from `deployment.md`, which
   explains the model; these explain the exact commands.
+* `docs/ops/automated-updates.md` — setting up and running the opt-in automation from
+  plan 03: Dependabot + automerge, the always-reporting CI gates, Lambda deploys on
+  every merge, the weekly Android release. Also covers pausing, rollback, and stuck
+  Dependabot PRs.
 * `docs/play/data-safety.md` — answers for the Play Console Data Safety form.
 * `docs/play/photos-video-declaration.md` — paste-ready text for the Play Console
   "Photos and Videos" permissions declaration (`READ_MEDIA_IMAGES`/`VIDEO`).
@@ -52,12 +59,12 @@ same questions in different formats and must not drift apart.
 * `terraform/` — infrastructure. Flat root module + `bootstrap/` for the state bucket.
 * `docs/design/thoughts.md` — symlink into `private/`. The user's running brainstorm:
   context, not decisions. Don't edit it, and don't quote it in committed files.
-* `tools/local-infra.sh` — the reusable DynamoDB Local + MinIO fixture the
+* `tools/local-infra.sh` — the reusable DynamoDB Local + RustFS (S3 emulator; was MinIO) fixture the
   `test/lambda/*`/`test/repo/*` suites need (each skips itself via its own `RUN` check
   when the env vars aren't set). `make test-infra-up` / `-down` / `-status`, or
   `make test-integration` for the up-then-run-everything shortcut. Idempotent and left
   running across calls on purpose — `make test-infra-down` to reclaim it. Don't spin up
-  ad hoc `docker run` DynamoDB-Local/MinIO containers by hand instead; use this.
+  ad hoc `docker run` DynamoDB-Local/S3-emulator containers by hand instead; use this.
 
 ## Nothing personal in the committed tree
 
@@ -80,6 +87,19 @@ Two exceptions:
 Before suggesting a commit, grep the tree for the maintainer's name, domain and machine
 hostnames. Don't hardcode those strings anywhere committed — not even inside the check
 command, which would defeat the purpose.
+
+## `main` and GitHub Actions
+
+* **`main` only changes through PRs** (plan 03 step 3.7). Whatever reaches `main` ships:
+  a merge that changes a Lambda bundle deploys to production, and the weekly run
+  releases `android/`. Never push to `main` directly; open a PR and let the required
+  checks (`backend-ci-ok`, `android-ci-ok`) pass.
+* **Every action is pinned to a full commit SHA** with its version as a trailing comment
+  (`uses: actions/checkout@<40-hex sha> # v4.4.0`); the repository refuses to run
+  anything else (steps 3.9, 3.10). A new workflow step that uses an action pins it the
+  same way: resolve the SHA from the action's own repository (the peeled commit for an
+  annotated tag), never invent or guess one. Local `./.github/workflows/…` references
+  stay unpinned.
 
 ## Naming
 

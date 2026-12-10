@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Three dots joined by two lines, one on the left fanning out to two on the right: Share. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="1.8"
+        android:pathData="M6,12 L18,5 M6,12 L18,19" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M3,12 A3,3 0 1,0 9,12 A3,3 0 1,0 3,12 Z M15,5 A3,3 0 1,0 21,5 A3,3 0 1,0 15,5 Z M15,19 A3,3 0 1,0 21,19 A3,3 0 1,0 15,19 Z" />
+</vector>

@@ -4,7 +4,9 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
 import fr.enry.archivist.data.remote.PlacesResponse
+import fr.enry.archivist.data.repo.NoteRepository
 import fr.enry.archivist.data.repo.PlaceRepository
+import android.util.Log
 import java.io.IOException
 import java.util.Locale
 import javax.inject.Inject
@@ -60,8 +62,11 @@ sealed interface OverlayEvent {
     /** The keyboard's Search action in C. */
     data object ImeSearch : OverlayEvent
 
-    /** Picked "Settings" in B. */
+    /** Picked the gear (Settings) in B. */
     data object SettingsPicked : OverlayEvent
+
+    /** Picked Share in B: selection mode, for sharing originals. */
+    data object SharePicked : OverlayEvent
 
     /** System Back. [keyboardOpen]: the IME is showing (it takes that Back itself). */
     data class Back(val keyboardOpen: Boolean) : OverlayEvent
@@ -86,6 +91,9 @@ enum class OverlayEffect {
 
     /** Open the Settings screen. */
     OPEN_SETTINGS,
+
+    /** Enter the timeline's selection mode, nothing selected yet. */
+    START_SELECTION,
 }
 
 /**
@@ -166,6 +174,13 @@ fun reduceOverlay(
                 unchanged
             }
 
+        OverlayEvent.SharePicked ->
+            if (mode == OverlayMode.EXPANDED) {
+                OverlayTransition(OverlayMode.COLLAPSED, setOf(OverlayEffect.START_SELECTION))
+            } else {
+                unchanged
+            }
+
         is OverlayEvent.Back ->
             when {
                 mode == OverlayMode.SEARCHING && event.keyboardOpen -> unchanged
@@ -205,6 +220,7 @@ class PlaceSearchViewModel
     @Inject
     constructor(
         private val placeRepository: PlaceRepository,
+        private val noteRepository: NoteRepository,
     ) : ViewModel() {
         private val syncFailed = MutableStateFlow(false)
         private val syncing = MutableStateFlow(false)
@@ -231,6 +247,12 @@ class PlaceSearchViewModel
 
         private fun vocabulary(): PlacesResponse? = cached.value?.vocabulary
 
+        /** Whether the notes can be searched: false while the app is locked. */
+        val notesUnlocked: StateFlow<Boolean> =
+            noteRepository.index.map { it.unlocked }.stateIn(viewModelScope, SharingStarted.Eagerly, false)
+
+        private fun noteCount(query: String): Int = noteRepository.matches(query).size
+
         private fun treeFor(query: String): SelectionTree =
             vocabulary()?.let { selectionTreeFor(it, query, Locale.getDefault()) } ?: SelectionTree.EMPTY
 
@@ -240,13 +262,23 @@ class PlaceSearchViewModel
             cached
                 .onEach { row ->
                     if (row != null) {
-                        _selection.value = _selection.value.withQuery(_selection.value.query, treeFor(_selection.value.query)).keepingTicksOf(_selection.value)
+                        val q = _selection.value.query
+                        _selection.value = _selection.value.withQuery(q, treeFor(q)).keepingTicksOf(_selection.value)
                     }
                 }.launchIn(viewModelScope)
+            // Notes synced, edited or unlocked: re-count the note search's matches.
+            noteRepository.index
+                .onEach { _selection.value = _selection.value.withNoteCount(noteCount(_selection.value.noteQuery)) }
+                .launchIn(viewModelScope)
         }
 
         fun onQueryChange(query: String) {
             _selection.value = _selection.value.withQuery(query, treeFor(query))
+        }
+
+        /** A keystroke in the "Search notes" field. */
+        fun onNoteQueryChange(query: String) {
+            _selection.value = _selection.value.withNoteQuery(query, noteCount(query))
         }
 
         fun toggle(key: String) {
@@ -270,6 +302,17 @@ class PlaceSearchViewModel
             if (syncing.value) return
             syncing.value = true
             syncFailed.value = false
+            // Notes revalidate alongside, silently: a failure leaves the last copy, which
+            // search keeps using (offline included).
+            viewModelScope.launch {
+                try {
+                    noteRepository.sync()
+                } catch (e: IOException) {
+                    Log.w("PlaceSearch", "note sync failed", e)
+                } catch (e: HttpException) {
+                    Log.w("PlaceSearch", "note sync failed", e)
+                }
+            }
             viewModelScope.launch {
                 try {
                     placeRepository.syncVocabulary()

@@ -43,8 +43,8 @@ interface ScanScheduler {
     suspend fun arm()
 
     /** One scan as soon as constraints allow (app start/foreground). Collapses with a
-     * scan already pending. */
-    suspend fun scanNow()
+     * scan already pending, or with [replace] takes its place. */
+    suspend fun scanNow(replace: Boolean = false)
 }
 
 class WorkManagerScanScheduler
@@ -58,12 +58,13 @@ class WorkManagerScanScheduler
             ScanWorker.armPeriodic(context, syncSettingsStore.settings.first())
         }
 
-        override suspend fun scanNow() {
+        override suspend fun scanNow(replace: Boolean) {
             val request =
                 OneTimeWorkRequestBuilder<ScanWorker>()
                     .setConstraints(uploadConstraints(syncSettingsStore.settings.first()))
                     .build()
-            WorkManager.getInstance(context).enqueueUniqueWork(WORK_NOW, ExistingWorkPolicy.KEEP, request)
+            val policy = if (replace) ExistingWorkPolicy.REPLACE else ExistingWorkPolicy.KEEP
+            WorkManager.getInstance(context).enqueueUniqueWork(WORK_NOW, policy, request)
         }
     }
 
@@ -75,7 +76,8 @@ class WorkManagerScanScheduler
  *    process dead. The trigger fires once, so this re-arms itself after every run.
  *  * **periodic backstop** -- triggers can be missed (a reboot, a force-stop, a change
  *    mid-run), and periodic work can't carry a content trigger, so this just scans.
- *  * **now** -- app start/foreground.
+ *  * **now** -- app start/foreground, and again once the master key is unlocked: the
+ *    first one usually runs before that, finds no hash secret and does nothing.
  *
  * Constraints are the same network/charging/battery ones as uploads
  * ([uploadConstraints]): the scan hashes whole files and needs the network for the hash

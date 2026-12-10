@@ -50,6 +50,8 @@ object SearchOverlayTags {
     const val FIELD = "place-search-field"
     const val STATUS = "place-search-status"
     const val LIST = "place-search-list"
+    const val NOTE_FIELD = "note-search-field"
+    const val NOTE_STATUS = "note-search-status"
 
     fun row(key: String) = "place-row-$key"
 }
@@ -96,6 +98,68 @@ fun PlaceSearchField(
 }
 
 /**
+ * The "Search notes" field (notes plan N4), under "Search places" in the same card. Its
+ * text is matched against the decrypted notes on this device; with a place search
+ * beside it, both apply. [onFocused] fires when it gains focus, as for the place field.
+ */
+@Composable
+fun NoteSearchField(
+    query: String,
+    onQueryChange: (String) -> Unit,
+    onFocused: () -> Unit,
+    onImeSearch: () -> Unit,
+    focusRequester: FocusRequester,
+    status: String?,
+    modifier: Modifier = Modifier,
+) {
+    OutlinedTextField(
+        value = query,
+        onValueChange = onQueryChange,
+        placeholder = { Text("Search notes") },
+        singleLine = true,
+        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+        keyboardActions = KeyboardActions(onSearch = { onImeSearch() }),
+        supportingText = status?.let { { Text(it, modifier = Modifier.testTag(SearchOverlayTags.NOTE_STATUS)) } },
+        trailingIcon =
+            if (query.isEmpty()) {
+                null
+            } else {
+                {
+                    TextButton(
+                        onClick = { onQueryChange("") },
+                        modifier = Modifier.semantics { contentDescription = "Clear note search" },
+                    ) { Text("×", style = MaterialTheme.typography.titleLarge) }
+                }
+            },
+        modifier =
+            modifier
+                .focusRequester(focusRequester)
+                .onFocusChanged { if (it.isFocused) onFocused() }
+                .testTag(SearchOverlayTags.NOTE_FIELD),
+    )
+}
+
+/**
+ * The line under the notes field: how many photos' notes match ("3 photos with a matching
+ * note"), "No notes match", or, while the app is locked and so can't read its notes, says
+ * so. Null for an empty field. With places selected too, the grid then narrows the count
+ * to those places.
+ */
+fun noteStatusLine(
+    selection: SelectionState,
+    unlocked: Boolean,
+    locale: Locale = Locale.getDefault(),
+): String? {
+    if (!selection.hasNoteQuery) return null
+    if (!unlocked) return "Unlock the app to search notes"
+    val n = selection.noteCount
+    if (n == 0) return "No notes match"
+    val format = NumberFormat.getIntegerInstance(locale)
+    val photos = "${format.format(n)} ${if (n == 1) "photo" else "photos"} with a matching note"
+    return if (selection.placesActive) "$photos, before the places narrow them" else photos
+}
+
+/**
  * The status line above the suggestions ("1,912 photos in 21 places"), or null when there
  * is nothing to count: the quick picks with nothing ticked, or a query matching nothing
  * (the list says "No places match." then).
@@ -106,9 +170,10 @@ fun selectionStatusLine(
 ): String? {
     val format = NumberFormat.getIntegerInstance(locale)
     val places = selection.maximal.size
+    // The places alone: a note search beside them has its own line (noteStatusLine).
+    val photos = selection.maximal.sumOf { it.n }
     return when {
         places > 0 -> {
-            val photos = selection.photoCount
             "${format.format(photos)} ${if (photos == 1) "photo" else "photos"} in ${format.format(places)} ${if (places == 1) "place" else "places"}"
         }
         selection.isEmptyQuery -> null

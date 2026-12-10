@@ -56,6 +56,7 @@ import androidx.compose.ui.input.pointer.PointerInputScope
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -63,13 +64,18 @@ import androidx.exifinterface.media.ExifInterface
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
+import fr.enry.archivist.R
 import fr.enry.archivist.crypto.EncryptedThumbRef
+import fr.enry.archivist.share.ShareRequest
 import fr.enry.archivist.ui.preview.VideoPreview
 import fr.enry.archivist.ui.preview.previewRef
 import fr.enry.archivist.data.local.db.PhotoEntity
+import fr.enry.archivist.data.local.db.deviceUri
 import fr.enry.archivist.data.repo.PhotoDetail
 import fr.enry.archivist.data.repo.RenditionSummary
 import fr.enry.archivist.data.repo.RotateDirection
+import fr.enry.archivist.ui.share.ShareSheet
+import fr.enry.archivist.ui.share.ShareViewModel
 import java.io.ByteArrayInputStream
 import java.time.Instant
 import java.time.ZoneOffset
@@ -94,6 +100,9 @@ import java.util.Locale
  * from the filtered grid, the filter's loaded photos, live, so a swipe stays inside the
  * filter, an edit or delete shows at once, and reaching the last loaded photo loads the
  * next page ([DetailViewModel.onReachedEnd]). Those photos need not be in `photos` at all.
+ *
+ * [onShowInTimeline], when given (opened from a search), adds "Show in timeline" to the
+ * menu: leave the search and find the current photo in the unfiltered timeline.
  */
 @Composable
 fun DetailScreen(
@@ -101,7 +110,9 @@ fun DetailScreen(
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
     swipeSource: DetailSwipeSource = DetailSwipeSource.Timeline,
+    onShowInTimeline: ((PhotoEntity) -> Unit)? = null,
     viewModel: DetailViewModel = hiltViewModel(),
+    shareViewModel: ShareViewModel = hiltViewModel(),
 ) {
     // The system back gesture/button has nothing else to consume here (see
     // MainActivity's own doc: no nav library, no back stack) -- without this it falls
@@ -124,6 +135,7 @@ fun DetailScreen(
     val rotateState by viewModel.rotateState.collectAsStateWithLifecycle()
     val locationState by viewModel.locationState.collectAsStateWithLifecycle()
     val locationAvailable by viewModel.locationAvailable.collectAsStateWithLifecycle()
+    val noteState by viewModel.noteState.collectAsStateWithLifecycle()
 
     // DetailViewModel is retained across opens (hiltViewModel() resolves to the
     // Activity's own ViewModelStore — see the deleteState reset below for the same
@@ -136,6 +148,7 @@ fun DetailScreen(
     // nothing else ever moves takenAtState back to Idle (editing a date doesn't
     // navigate away the way a delete does).
     LaunchedEffect(Unit) { viewModel.dismissTakenAt() }
+    LaunchedEffect(Unit) { viewModel.dismissNote() }
     LaunchedEffect(Unit) { viewModel.dismissRotate() }
     LaunchedEffect(Unit) { viewModel.dismissLocation() }
     // "Update location" is hidden while the owner's stripLocationOnUpload is on; re-read
@@ -186,6 +199,10 @@ fun DetailScreen(
     }
     val currentPhoto = pagerPhotos.getOrNull(pagerState.currentPage.coerceIn(0, pagerPhotos.lastIndex))
     val currentDetail = currentPhoto?.let { photo -> (details[photo.photoId] as? PhotoDetailUiState.Loaded)?.detail }
+    // Not uploaded yet: nothing on the server to share or delete, and no detail to load,
+    // so every menu action is off (the detail-gated ones already are: [currentDetail] is
+    // never loaded for it).
+    val currentIsArchived = currentPhoto != null && currentPhoto.deviceUri == null
 
     LaunchedEffect(pagerState.currentPage, pagerPhotos.size) {
         pagerPhotos.getOrNull(pagerState.currentPage)?.let { viewModel.ensureDetail(it.photoId) }
@@ -235,6 +252,7 @@ fun DetailScreen(
 
     var showDeleteDialog by remember { mutableStateOf(false) }
     var showEditTakenAtDialog by remember { mutableStateOf(false) }
+    var showEditNoteDialog by remember { mutableStateOf(false) }
     var showDetailsDialog by remember { mutableStateOf(false) }
     val mediaDeleteLauncher =
         rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
@@ -303,6 +321,26 @@ fun DetailScreen(
                             )
                         }
                     } else {
+                        if (onShowInTimeline != null) {
+                            DropdownMenuItem(
+                                text = { Text("Show in timeline") },
+                                enabled = currentPhoto != null,
+                                onClick = {
+                                    showMenu = false
+                                    currentPhoto?.let(onShowInTimeline)
+                                },
+                            )
+                        }
+                        // Sharing originals (android.md): this photo's primary rendition.
+                        // Needs only the id; the share dialog fetches the detail itself.
+                        DropdownMenuItem(
+                            text = { Text("Share") },
+                            enabled = currentIsArchived,
+                            onClick = {
+                                showMenu = false
+                                currentPhoto?.let { shareViewModel.start(listOf(ShareRequest(it.photoId))) }
+                            },
+                        )
                         DropdownMenuItem(
                             text = { Text("Repair thumbnails") },
                             // Needs the full detail (renditions/encDek), not just the grid's
@@ -327,6 +365,14 @@ fun DetailScreen(
                                 showEditTakenAtDialog = true
                             },
                         )
+                        DropdownMenuItem(
+                            text = { Text(if (currentDetail?.note != null) "Edit note" else "Add note") },
+                            enabled = noteState !is NoteUiState.InProgress && currentDetail?.noteDecryptFailed == false,
+                            onClick = {
+                                showMenu = false
+                                showEditNoteDialog = true
+                            },
+                        )
                         if (locationAvailable) {
                             DropdownMenuItem(
                                 text = { Text("Update location") },
@@ -339,7 +385,7 @@ fun DetailScreen(
                         }
                         DropdownMenuItem(
                             text = { Text("Delete") },
-                            enabled = deleteState !is DeleteUiState.InProgress,
+                            enabled = currentIsArchived && deleteState !is DeleteUiState.InProgress,
                             onClick = {
                                 showMenu = false
                                 showDeleteDialog = true
@@ -435,6 +481,28 @@ fun DetailScreen(
             RotateUiState.Idle -> {}
         }
 
+        when (noteState) {
+            is NoteUiState.Error ->
+                Text(
+                    "Couldn't save the note: ${(noteState as NoteUiState.Error).message}",
+                    color = MaterialTheme.colorScheme.error,
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.padding(horizontal = 16.dp),
+                )
+            NoteUiState.Conflict ->
+                Text(
+                    "This note was changed on another device. It now shows that version; edit it again if needed.",
+                    color = MaterialTheme.colorScheme.error,
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.padding(horizontal = 16.dp),
+                )
+            NoteUiState.Saved ->
+                Text("Note saved.", style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = 16.dp))
+            NoteUiState.InProgress ->
+                Text("Saving note…", style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = 16.dp))
+            NoteUiState.Idle -> {}
+        }
+
         when (locationState) {
             is LocationUiState.Error ->
                 Text(
@@ -461,7 +529,7 @@ fun DetailScreen(
                     modifier = Modifier.weight(1f).fillMaxHeight(),
                     key = { pagerPhotos[it].photoId },
                 ) { page ->
-                    ZoomableThumb(photo = pagerPhotos[page], host = host, playPreview = pagerState.currentPage == page)
+                    PagerPage(photo = pagerPhotos[page], host = host, isCurrent = pagerState.currentPage == page)
                 }
 
                 currentPhoto?.let { photo ->
@@ -469,7 +537,9 @@ fun DetailScreen(
                         state = details[photo.photoId],
                         photo = photo,
                         onViewOriginal = { rendition, encDek -> viewModel.viewOriginal(photo.photoId, encDek, rendition) },
+                        onShareRendition = { rendition -> shareViewModel.start(listOf(ShareRequest(photo.photoId, rendition.renditionId))) },
                         originals = originals,
+                        onEditNote = { showEditNoteDialog = true },
                         modifier = Modifier.width(SummaryPanelSize).fillMaxHeight(),
                     )
                 }
@@ -480,7 +550,7 @@ fun DetailScreen(
                 modifier = Modifier.weight(1f).fillMaxWidth(),
                 key = { pagerPhotos[it].photoId },
             ) { page ->
-                ZoomableThumb(photo = pagerPhotos[page], host = host, playPreview = pagerState.currentPage == page)
+                PagerPage(photo = pagerPhotos[page], host = host, isCurrent = pagerState.currentPage == page)
             }
 
             currentPhoto?.let { photo ->
@@ -488,12 +558,16 @@ fun DetailScreen(
                     state = details[photo.photoId],
                     photo = photo,
                     onViewOriginal = { rendition, encDek -> viewModel.viewOriginal(photo.photoId, encDek, rendition) },
+                    onShareRendition = { rendition -> shareViewModel.start(listOf(ShareRequest(photo.photoId, rendition.renditionId))) },
                     originals = originals,
+                    onEditNote = { showEditNoteDialog = true },
                     modifier = Modifier.fillMaxWidth().height(SummaryPanelSize),
                 )
             }
         }
     }
+
+    ShareSheet(shareViewModel)
 
     val activeOriginal = currentDetail?.renditions?.firstNotNullOfOrNull { r -> originals[r.renditionId] }
     if (activeOriginal != null) {
@@ -513,7 +587,7 @@ fun DetailScreen(
         }
     }
 
-    if (showDeleteDialog && currentPhoto != null) {
+    if (showDeleteDialog && currentPhoto != null && currentIsArchived) {
         DeleteDialog(
             onDismiss = { showDeleteDialog = false },
             onConfirm = { mode ->
@@ -535,11 +609,38 @@ fun DetailScreen(
         )
     }
 
+    if (showEditNoteDialog && currentDetail != null) {
+        EditNoteDialog(
+            initialText = currentDetail.note.orEmpty(),
+            onDismiss = { showEditNoteDialog = false },
+            onConfirm = { text ->
+                showEditNoteDialog = false
+                viewModel.saveNote(currentDetail, text)
+            },
+        )
+    }
+
     if (showDetailsDialog && currentDetail != null) {
         PhotoDetailsDialog(
             detail = currentDetail,
             onDismiss = { showDetailsDialog = false },
         )
+    }
+}
+
+/** A pager page: the archived photo's thumbnail, or, for one not uploaded yet, the file
+ * on this phone ([DevicePhotoPage]). */
+@Composable
+private fun PagerPage(
+    photo: PhotoEntity,
+    host: String?,
+    isCurrent: Boolean,
+) {
+    val uri = photo.deviceUri
+    if (uri != null) {
+        DevicePhotoPage(uri = uri, mime = photo.mime, isCurrent = isCurrent)
+    } else {
+        ZoomableThumb(photo = photo, host = host, playPreview = isCurrent)
     }
 }
 
@@ -625,7 +726,7 @@ private fun ZoomableThumb(
  * documentation: with `detectTransformGestures`, a real one-finger swipe across an
  * unzoomed thumbnail did nothing at all — the pager below it never saw the gesture.
  */
-private suspend fun PointerInputScope.detectPinchZoom(
+internal suspend fun PointerInputScope.detectPinchZoom(
     canPanWithOneFinger: () -> Boolean,
     onTransform: (zoomChange: Float, panChange: Offset) -> Unit,
 ) {
@@ -646,7 +747,9 @@ private fun MetadataPanel(
     state: PhotoDetailUiState?,
     photo: PhotoEntity,
     onViewOriginal: (RenditionSummary, String) -> Unit,
+    onShareRendition: (RenditionSummary) -> Unit,
     originals: Map<String, OriginalUiState>,
+    onEditNote: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     // verticalScroll rather than growing the container: the panel's own size is fixed
@@ -658,8 +761,12 @@ private fun MetadataPanel(
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         when (state) {
-            null, PhotoDetailUiState.Loading ->
+            null, PhotoDetailUiState.Loading -> {
                 Text(formatDate(photo.takenAt, photo.tzOffsetMin, approximate = false))
+                if (photo.deviceUri != null) {
+                    Text(stringResource(R.string.device_photo_not_uploaded), style = MaterialTheme.typography.bodySmall)
+                }
+            }
 
             is PhotoDetailUiState.Error ->
                 Text("Couldn't load full details: ${state.message}", style = MaterialTheme.typography.bodySmall)
@@ -677,6 +784,7 @@ private fun MetadataPanel(
                     style = MaterialTheme.typography.titleSmall,
                 )
                 locationRow(detail.place, detail.exif)?.let { LocationRow(it) }
+                NoteBlock(detail, onEditNote)
                 val camera = listOfNotNull(detail.cameraMake, detail.cameraModel).joinToString(" ")
                 if (camera.isNotBlank()) Text(camera, style = MaterialTheme.typography.bodySmall)
                 Text("${detail.width} × ${detail.height}", style = MaterialTheme.typography.bodySmall)
@@ -690,10 +798,14 @@ private fun MetadataPanel(
                     detail.renditions.forEach { rendition ->
                         Text(rendition.fileName(), style = MaterialTheme.typography.bodySmall)
                         val busy = originals[rendition.renditionId] is OriginalUiState.Loading
-                        TextButton(
-                            onClick = { onViewOriginal(rendition, detail.encDek) },
-                            enabled = !busy,
-                        ) { Text(if (busy) "Loading original…" else "View original (${rendition.label()})") }
+                        Row {
+                            TextButton(
+                                onClick = { onViewOriginal(rendition, detail.encDek) },
+                                enabled = !busy,
+                            ) { Text(if (busy) "Loading original…" else "View original (${rendition.label()})") }
+                            // This exact rendition: how a RAW, or a Live Photo's MOV, is shared.
+                            TextButton(onClick = { onShareRendition(rendition) }) { Text("Share") }
+                        }
                     }
                 }
             }

@@ -67,7 +67,7 @@ The listing existing changes a few things from "later" to "now":
   account-wide admin.
 * **`targetSdk` has a deadline.** Play requires new releases to target an API level
   within about a year of the latest. This is a recurring maintenance obligation, not a
-  one-off — worth a Renovate-adjacent reminder, since it can block shipping a fix.
+  one-off — worth a reminder beside the Dependabot updates, since it can block shipping a fix.
 * **Data Safety declaration.** Needed before any release. The honest answers here are
   unusually good: data encrypted in transit *and* at rest, keys not held by the
   developer, deletion supported. Worth filling in carefully rather than defensively.
@@ -119,8 +119,8 @@ below for what it's for.
 | EXIF | `androidx.exifinterface` | Reads `OffsetTimeOriginal` and GPS, which the platform API doesn't expose fully |
 | Background | WorkManager | Constraint handling is the battery/data policy |
 | Auth | AndroidX Credential Manager | Passkeys, and the same API covers Google sign-in |
-| Build | Gradle + version catalogs (`libs.versions.toml`) | Renovate needs a single declarative place to bump |
-| CI | GitHub Actions | Fully automated build, test and release; Renovate-driven |
+| Build | Gradle + version catalogs (`libs.versions.toml`) | Dependabot needs a single declarative place to bump |
+| CI | GitHub Actions | Fully automated build, test and release; Dependabot-driven |
 | Test | JUnit5, Turbine, MockWebServer, Robolectric, Compose UI test | — |
 
 **Not using AWS Amplify.** It would bring a large dependency tree to solve problems we
@@ -431,13 +431,42 @@ when a folder was toggled or rescanned in Settings). Three triggers, one worker
 a one-shot WorkManager request with a MediaStore content-URI trigger (images + video,
 10 s update delay / 60 s max so a burst is one scan), which re-arms itself after every
 run because content triggers fire once; an hourly periodic backstop for missed triggers
-(reboot, force-stop, a change mid-run); and a scan on process start and each
-`MainActivity.onStart`. All carry the upload network/charging/battery constraints, so a
+(reboot, force-stop, a change mid-run); and a scan on process start, on each
+`MainActivity.onStart`, and again when the master key is unlocked (the cold-start one runs
+before that, has no hash secret and finds nothing; it used to be the only one). All carry the upload network/charging/battery constraints, so a
 scan only runs when its uploads could. Skipped (but re-armed) while uploads are paused —
 resuming scans once — or without media permission. A force-stopped app gets no triggers
 until next opened.
 Encryption is CPU-heavy enough to be noticeable on
 battery, so "only while charging" should be genuinely offered rather than buried.
+
+### Photos not uploaded yet
+
+The timeline shows new photos on this phone before their upload finishes, or starts: while
+uploads are paused, waiting for Wi-Fi, or the app is still locked. Each has a small "not
+backed up yet" badge. So the grid can show photos that exist **only on this phone**.
+
+* **Finding them** (`DevicePhotoRepository.refresh`, on every `onStart` and whenever the
+  queue or folder selection changes): a MediaStore listing only. It reads no file and needs
+  no key or network. It runs off the main thread and nothing waits for it. It is separate
+  from `Scanner`, and decides nothing about uploading.
+* **Which ones:** files added to a selected folder *after it was selected* that aren't
+  archived, failed or cancelled. Older files are a backlog: after a reinstall most are
+  already archived, and with no hash yet they'd all show twice.
+* **Storage:** the Room table `device_photos`, never `photos`, which stays a contiguous
+  cache of server rows. `TimelinePageQueries` merges the two by `(takenAt, photoId)`, with
+  ids of the form `device:<uri>`. Rows outside the cached window are hidden.
+* **The swap:** exactly one of the two rows shows at any time. While an upload is in flight
+  the device row hides the server row `POST /uploads` created; once it's done the device row
+  stays until the server row is cached (`PhotoRepository.syncFinishedUploads`). That also
+  fetches a photo whose upload finished after a newer one's, by its own `takenAt`.
+* **At the top of the grid**, new device photos push in and the grid stays at the top.
+  Anywhere else nothing moves.
+* **Viewing:** a tap opens the detail pager like any photo, reading the file in place
+  (`DevicePhotoPage`), and swiping passes through these photos and archived ones alike, in
+  timeline order. Its menu actions are all disabled and the summary says "Not backed up yet".
+* **Limits:** these photos can't be selected, shared or deleted in the app, don't appear under a place filter, and can move
+  slightly on upload if EXIF time differs from MediaStore's. On API 28 videos show no still.
 
 ## Screens
 
@@ -496,6 +525,8 @@ battery, so "only while charging" should be genuinely offered rather than buried
   counts, and fetching them would be a bulk download. Reaching the oldest photos of a big
   selection means paging through everything newer. The rail is hidden until the first
   pages are in.
+  **Share** in the `⋮` menu enters selection mode for sharing (see "Sharing originals");
+  the top band then shows the selection bar instead of the chip and `⋮`.
 * **Photo detail** — 2048 thumbnail, pinch-zoom, original on demand, rendition list
   ("JPEG · RAW") with per-rendition delete. A **location row** under the date: the label
   from `#META.place` (locality, then region unless absent or equal to the locality, then
@@ -526,24 +557,63 @@ battery, so "only while charging" should be genuinely offered rather than buried
   that place's name, and one that has left it **stays in the filter for the rest of the
   session**, showing its real place, so the photo doesn't vanish from under the detail
   pager; setting the filter again drops it.
+  **Note** (docs/plans/notes.md step 5): under the location row, the photo's note, or an
+  "Add a note" button. Tapping either, or `⋮` → "Add note" / "Edit note", opens
+  `EditNoteDialog`: a multi-line field with a code-point counter, Save disabled past
+  2,000 characters or with nothing changed, and "Clear note" when one exists. The note
+  is decrypted from `GET /photos/{photoId}` with the DEK the detail already unwraps; one
+  that won't decrypt says so and can't be edited, so it is never overwritten blind.
+  Saving encrypts on the device (`NoteCodec`, crypto-format.md "Notes") and `PUT`s with
+  `ifRev`; a 409 refetches the detail, so the other device's note shows, and the status
+  line says it changed elsewhere. A saved note is searchable at once: `NoteRepository`
+  patches its own cached row.
   **Swipe scope:** opened from the timeline, the pager swipes over the cached timeline
-  (all of `photos`). Opened from the filtered timeline, it swipes over the filter's
+  (all of `photos`, plus the not-yet-uploaded device photos the grid shows). Opened from the filtered timeline, it swipes over the filter's
   loaded photos only, live from the stream cache, and reaching the last loaded photo
   loads the filter's next page, as scrolling the grid would. Back returns to the filtered
   grid at the same position. Edits made in the detail (date, rotate, repair, location,
   delete) patch, or for a delete remove, the filter's cached rows as well as `photos`; an
   edit made from the filtered detail updates a `photos` row only if the timeline window
   already holds that photo, and doesn't re-anchor the hidden unfiltered timeline.
+  **Show in timeline:** opened from the filtered timeline (a place or note search), the
+  `⋮` menu has "Show in timeline", which leaves the search and finds the current photo in
+  the unfiltered timeline. It jumps the unfiltered grid to the photo itself and holds it
+  with the photo's row at the top. A photo already in the cached window needs no
+  request; otherwise one reseed is anchored on the photo (`to` is its `takenAt` plus a
+  millisecond, since `timelineSk` is `takenAt#photoId`), so the photo heads the window
+  however many photos share its day, and the newer ones load above it as `PREPEND`. The
+  filter is cleared only once that jump has landed, so the filtered grid stays up until
+  then rather than the unfiltered one flashing at its old position. If the jump fails
+  (offline, and the photo isn't cached), the filter stays, the grid doesn't move, and a
+  toast says the photo's place in the timeline couldn't be loaded. Each `PREPEND` write
+  restarts the paging source, and every restart re-centres on the photo in the middle of
+  what the grid last laid out. The grid reports that photo; Paging's own `anchorPosition`
+  isn't used for this. Paging's anchor is just the last cell the grid *read*, and the
+  grid also reads cells above the screen, prefetching in the direction of the last
+  scroll. After a jump, restarts centred on those reads walked the timeline forward on
+  their own until a swipe reversed the prefetch. A restart can also shrink the list
+  sharply. For example, 433 photos after the `PREPEND`s came back as 180, with the top
+  photo moving from index 295 to 42. `LazyGridState` only looks for its top photo's key
+  within about 200 items of its old index, so it lost the photo and fell to the end of the
+  list. `KeepGridOnPhoto` (`GridPosition.kt`) puts the grid back on that photo in that
+  case. It stays off while a jump's pin, the stay-at-newest rule, a held rail or a filter
+  is positioning the grid. Paging is told only about cells on screen: a cell renders
+  with `peek`, and after each layout the grid reports its first, last and middle visible
+  cells. Reads from cells the grid composed but didn't show had kept each restart within
+  the prefetch distance of the list's head. That set off another `PREPEND` every few
+  seconds, fetching newer pages untouched all the way to the present. Now a jump fetches
+  a few pages above itself and stops.
 * **Search (places)** — the timeline's `⋮` menu and the place filter (`ui/search/`,
   `ui/timeline/MenuPanel.kt`). Tapping `⋮` grows it into a card (about
-  `min(width − 16dp, 360dp)` wide, from the button's corner) holding a "Search places"
-  field and the menu entries (Settings): the button fades out while the card grows out of
+  `min(width − 16dp, 360dp)` wide, from the button's corner) holding a row of icon
+  actions at its top (Share, which enters selection mode, then a gear for Settings in the
+  corner `⋮` was in), then the "Search places" and "Search notes" fields: the button fades out while the card grows out of
   its 40 dp square, and closing shrinks the card back into it (150 ms, like every menu
   transition; the system "Remove animations" setting makes them instant). The `⋮` button,
   the card (and so the suggestion panel in it) and the filter chip share one translucent
   surface, the theme's surface colour at 60 % opacity (`OVERLAY_SURFACE_ALPHA`), with no
   shadow; their text, checkboxes and glyphs stay opaque. Tapping the field focuses it and opens the
-  keyboard; the menu entries fade out (150 ms), the card widens to the top band, and a
+  keyboard; the action row fades out (150 ms), the card widens to the top band, and a
   suggestion panel opens below it, at most 45 % of the height above the keyboard. There's
   no scrim: the live-filtered grid stays visible below the panel. States, Back and
   dismissing are one pure reducer (`PlaceSearchState.kt`): in the card, Back or an outside
@@ -605,6 +675,25 @@ battery, so "only while charging" should be genuinely offered rather than buried
   when a later page fails. **Offline**, suggestions still work from the cached vocabulary
   and streams already cached this session show what they have; a new place is the error
   state. There's no fallback to `photos`, which is a window and can't answer a region.
+
+  **Notes** (docs/plans/notes.md): a second field, "Search notes", sits under "Search
+  places" in the card (tapping it opens C with it focused). A note matches when every
+  word of the field appears in it, folded the way place names are, in any order; the line
+  under the field says how many photos match ("3 photos with a matching note", "No notes
+  match", or "Unlock the app to search notes"). Notes alone filter to their matches (chip
+  "notes: harb · 3"). With a place search too, **both apply**: only the matching photos
+  in a selected place (chip "Kyoto · notes: harb", no count, as it would only be an upper
+  bound; the grid's empty state "No photos in these places have a matching note."). Both
+  fields must clear the 2-character floor to apply live. Notes come from `GET /notes`, cached in
+  Room as ciphertext (`note_rows`, revalidated with its `ETag` whenever the overlay
+  opens) and decrypted into an **in-memory index only** while the master key is held.
+  The matches are the filter's one stream (`NOTE`, value `<scope>#<folded query>`, the
+  scope being the selected places' `TYPE:id` keys, empty for none), paged from the local
+  match list newest first by `(takenAt, photoId)`, each page of 60 read with `POST
+  /photos/batch`. A scoped page keeps the items whose place has one of the scope's
+  `COUNTRY`/`REGION`/`PLACE` values (every named level counts, as in the server's facets),
+  reading on until a page keeps something or the matches run out. A photo trashed
+  elsewhere comes back in `missing` and isn't shown.
 
   Other facets (labels, cameras, years), excluding a sub-place, and saved or persistent
   filters are not built.
@@ -768,11 +857,14 @@ manifests is a user, years later, holding a photo nobody can read.
 
 ## Build and dependencies
 
-Version catalogs (`gradle/libs.versions.toml`) so Renovate has one file to update. Renovate grouped by ecosystem, automerging patch and minor
-updates once CI is green; majors always manual.
+Version catalogs (`gradle/libs.versions.toml`) so Dependabot has one file to update.
+Dependabot groups minor and patch updates per ecosystem (the Gradle wrapper included)
+and automerges them once the required checks are green; majors are always manual. See
+`docs/plans/03-automated-updates.md`.
 
 GitHub Actions runs build, unit tests and instrumented tests on a Gradle-managed device
-for every PR, then assembles, signs and uploads to the Play internal track on tag.
+for every PR that touches `android/`, then assembles, signs and uploads to the Play
+internal track on a tag, or from the weekly auto-release.
 
 The PR half is the part that isn't optional: the crypto round-trip and Tink conformance
 tests fail silently by nature, and a format regression found by hand is one found years
@@ -781,12 +873,47 @@ which at roughly 8 minutes a build is more headroom than a solo project will use
 
 `--no-daemon` and the Gradle remote build cache keep runs quick.
 
+### Shrinking (R8)
+
+Release builds run R8: shrinking, optimization, obfuscation and resource shrinking
+(`proguard-android-optimize.txt` plus `app/proguard-rules.pro`). Play requires it in
+practice. From 2027-02-15, an app with over 10 MB of DEX must show at least 25%
+optimization coverage. Unshrunk, this app was 49 MB of DEX across five files; with R8 it
+is 6.6 MB in one, below the threshold altogether, and the bundle shrank from 22.9 MB
+to 13.9 MB.
+
+Every library ships its own consumer keep rules. BouncyCastle is used only through its
+lightweight API (direct class references, no JCA provider lookup by name), which R8 can
+see. `proguard-rules.pro` therefore holds only the line-number attributes. A rule goes
+there only for reflection or a class named in a string, with the reason next to it.
+Diagnostic messages that fall back to `e::class.simpleName` may show an obfuscated
+name for the app's own exception classes; nothing persisted depends on a class name
+(WorkManager's own rules keep worker class names).
+
+Stack traces stay readable: the bundle embeds the mapping
+(`BUNDLE-METADATA/com.android.tools.build.obfuscation/proguard.map`), and Play uses it
+without a separate upload.
+
+**Testing the R8 output.** The instrumented suite tests the debug build, so a missing
+keep rule would pass CI and break only the release. The `minified` build type is
+`release` signed with the debug key, with a `.minified` suffix so it installs beside a
+real copy. The `:smoketest` module (`com.android.test`, self-instrumenting) drives it
+with UiAutomator from its own process, so the app runs exactly as shipped and the test
+code needs no keep rules. It walks preview mode, Settings and Storage, then connects to
+an `.invalid` host and expects the "couldn't reach" message, which runs Retrofit's
+suspend proxy and the serialization converter. It fails if the app's process ID
+changes. This covers what can run without a server; sign-in, unlock, upload and
+decryption under R8 are first exercised by the internal-track build.
+
 ### CI and release, as built
 
-`.github/workflows/android-ci.yml` (PR + push to `main`, paths-filtered to `android/**`)
-runs `:core:crypto:testDebugUnitTest`, `:app:testDebugUnitTest`, `:app:assembleDebug`,
+`.github/workflows/android-ci.yml` (every PR and push to `main`; a `changes` job skips
+the real work when nothing under `android/` changed, and the `android-ci-ok` gate job
+reports either way, so it can be a required check) runs `:core:crypto:testDebugUnitTest`, `:app:testDebugUnitTest`, `:app:assembleDebug`,
 then the instrumented suite on a Gradle Managed Device (`pixel2api30`, `aosp-atd`,
-declared in `app/build.gradle.kts`'s `testOptions.managedDevices`) — GitHub's standard
+declared in `app/build.gradle.kts`'s `testOptions.managedDevices`), then the R8 smoke
+test on the same device (`:smoketest:pixel2api30MinifiedAndroidTest`, see "Shrinking
+(R8)" above) — GitHub's standard
 Linux runners have hardware-accelerated Android virtualization once the job grants
 itself KVM group access, which the workflow does as its own step rather than relying on
 a third-party emulator-runner action. `gradle/actions/setup-gradle` provides the actual
@@ -802,6 +929,23 @@ wires that one task to the whole chain (build, sign, upload). `versionCode` is l
 static in `app/build.gradle.kts` and overridden by the plugin's
 `resolutionStrategy.set(ResolutionStrategy.AUTO)`, which reads the Play Console's
 current value and increments it — no manual version-bump commit before tagging.
+
+Plan 03 (`docs/plans/03-automated-updates.md`) added three things on top:
+
+* **The `play` environment.** The five secrets below are environment secrets, released
+  only to the `publish` job, and the environment only accepts `main` and `android-v*`
+  tags.
+* **An immutable GitHub Release per version.** After `publishBundle`, a second job with
+  no environment, so it never sees the Play secrets, attaches the exact uploaded bundle
+  (`archivist-<version>.aab`, signed with the upload key) and its SHA-256 to a GitHub
+  Release, with the `android/` commit subjects since the previous tag as notes. Release
+  immutability and a tag ruleset mean release tags can't be moved or deleted.
+* **The weekly auto-release.** `android-auto-release.yml` runs every Sunday when the
+  `AUTO_RELEASE_ANDROID` repository variable is `true`. If `android/` changed since the
+  highest `android-v*` tag, it runs the full `android-ci.yml` on that exact commit (via
+  `workflow_call`), then calls `android-release.yml` with the next patch version. That
+  publishes to the internal track and creates the release, and with it the tag. It
+  stops at the internal track; promotion stays a Play Console click.
 
 **A real GPP quirk, found by actually running `assembleRelease` locally while writing
 this, not from its docs**: the plugin wires a Play API call into *every* release-variant
@@ -824,8 +968,8 @@ for the exact steps, both for that and for creating the secrets themselves.
 
 ### Secrets
 
-Five, all of which must exist before the first release can ship (GitHub Actions repo
-secrets, read by `android-release.yml`):
+Five, all of which must exist before the first release can ship (GitHub Actions secrets
+in the `play` environment, read by `android-release.yml`'s `publish` job):
 
 | Secret | Notes |
 | --- | --- |
@@ -912,6 +1056,191 @@ default.
 Re-adding deliberately is possible — it sets `reAddDeleted` on the upload, which is
 also what stops a bulk sync from resurrecting anything.
 
+## Sharing originals
+
+Built by plan `share-originals.md` (see `STATUS.md` for what is verified). Select one or more photos and hand their **original files** — not a
+thumbnail, not a recompressed copy — to another app through the system share sheet
+(Signal, WhatsApp, Gmail, Drive, Nearby Share…). Entirely client-side: no new endpoint,
+no data-model change, nothing the server learns that "View original" doesn't already
+tell it (a `GET /photos/{id}` and a `/media/*` fetch per photo).
+
+### Selecting
+
+* **Timeline** (unfiltered and filtered alike): **Share** (the share icon at the top of
+  the `⋮` menu's card) enters selection mode with nothing selected; the bar reads "Select
+  photos" and its Share is off until a photo is picked. In selection mode a tap toggles a
+  cell instead of opening the detail, and a long-press-then-drag selects the range swept
+  over (every photo between the start and the finger, in grid order, added to what was
+  selected before the press; dragging back shrinks only the sweep). The grid doesn't
+  scroll while sweeping, and doesn't auto-scroll at its edges: a longer selection is
+  built by sweeping, scrolling and sweeping or tapping again. Lifting the finger after a
+  long press doesn't count as a tap. Deselecting the last photo stays in selection mode.
+  **Why not long-press to select** (as first built): the rail's fast scroll is also a
+  long press, on the strip along the right edge, and both fired on the same hold, so
+  reaching for the rail selected a photo instead. Now a long press outside selection mode
+  does nothing special (it's a slow tap), and in selection mode a sweep never starts in
+  the rail's strip (`HIT_TARGET_WIDTH`, 148 dp): there the long press is always the
+  rail's, and a sweep starts from the columns to its left. Selected cells shrink
+  slightly and carry a check badge, unselected ones an empty ring; video previews stop
+  playing. The top band swaps the filter chip and `⋮` for a
+  **selection bar** on the same translucent surface: `✕`, "3 selected", and **Share**.
+  Back or `✕` clears the selection. Fast scroll and the rail keep working, so a selection
+  can span months.
+* **Photo detail**: **Share** in the `⋮` menu shares the current photo, and each row of
+  the rendition list gets a share action next to "view original", which is how a RAW (or
+  the MOV half of a Live Photo) is shared on purpose.
+* The selection is a `Set<photoId>` in `TimelineViewModel`, so it survives rotation and
+  the place filter's paging; like the filter it **does not survive the process**. It is
+  cleared once the chooser has the files. A photo deleted elsewhere while selected stays
+  in the set (Room can't tell "deleted" from "outside the loaded window", least of all in
+  filter mode); the share dialog lists it as couldn't-be-loaded instead. Not offered in
+  the trash or in reviewer preview mode.
+* **Cap: 100 photos** per share. Receivers impose their own lower limits (attachment
+  counts, Gmail's 25 MB); the share sheet is where those are discovered, not something
+  the app tries to predict per target. A tap or sweep past the cap is refused and the
+  selection bar says so. The bar shows the count only — the size is known once rendition
+  metadata is in (below).
+
+### What gets shared
+
+One file per photo: its **primary rendition** (`#META.primaryRend`, design.md "Primary
+rendition"), i.e. the JPEG/HEIC of a JPEG+RAW pair, the still of a Live Photo, the
+video of a video. The other renditions only go out via the detail screen's per-rendition
+action. The bytes are the stored original byte for byte — HEIC stays HEIC; converting
+for receivers that can't read it isn't built (see "Open questions").
+
+**File names** are the rendition's own (`fileName()`, `IMG_4021.HEIC`), because a
+recipient saving the attachment should get the camera's name, not a ULID. Two selected
+photos can share a name (`IMG_0001.JPG` from two cameras), so each file lives in its own
+numbered directory and keeps its exact name.
+
+### Location
+
+A photo's original usually carries GPS, and sending it by e-mail or as a document hands
+the recipient the exact spot. Some messengers strip metadata themselves, others don't,
+and the app can't know which target the user will tap in the chooser. So the
+**Share** action first opens a small dialog (an `AlertDialog`, like every other prompt
+in the app; "sheet" below means this dialog):
+
+* "Share 12 photos · 84 MB" (size summed from the renditions' `plainBytes` once their
+  details are fetched; "12 photos" with a spinner until then). Photos whose details
+  couldn't be fetched are named as "couldn't be loaded and won't be shared"; pressing
+  Share accepts that.
+* A **Remove location** switch, **on by default**, remembered across shares in a device-local DataStore
+  preference (a share is a per-device act, unlike the owner-level
+  `stripLocationOnUpload`).
+* With it on, every file goes through the same strippers upload uses
+  (`LocationStripper`: `ExifInterface` for JPEG/PNG/WebP/HEIC, `Mp4BoxEditor` for
+  MP4/MOV) applied to the **decrypted temp copy**, never the MediaStore file. A file no
+  stripper handles (RAW, an unknown container) is listed in the sheet — "1 file will keep
+  its location (DNG)" — so the user can turn the switch off or deselect it, rather than
+  having it silently sent with GPS or silently dropped.
+* Photos uploaded while `stripLocationOnUpload` was on already have no GPS in the archive;
+  stripping them again is harmless and not special-cased.
+
+Only location is removed; camera make/model, timestamps and the rest of EXIF stay, since
+"originals" is the point.
+
+### Getting the plaintext
+
+Per selected photo, at most **3 in flight**:
+
+1. `GET /photos/{photoId}` (already cached in `DetailViewModel` when shared from the
+   detail screen) for the primary rendition's `s3Key`, `encChunkSize`, `encIv`,
+   `plainBytes` and path.
+2. **Local fast path.** If an `upload_queue` row has that `renditionId` in state `DONE`,
+   and its `localUri` still resolves in MediaStore with the same size and
+   `DATE_MODIFIED` as the row's `plainBytes`/`fileMtimeEpochSec`, and that size is also
+   the rendition's `plainBytes`, the phone still holds the identical file: it is
+   **copied** from MediaStore into the share directory, with no download and no
+   decryption. Size and mtime, not a re-hash: hashing a video to save downloading it
+   would cost about as much I/O as it saves, and an edit changes the mtime. The size
+   check against the rendition also rules out a file uploaded with
+   `stripLocationOnUpload` on, whose archived copy is smaller than the local one, so the
+   fast path never sends something the archive doesn't hold. It copies rather than handing
+   over the `content://media/…` URI itself, because the URI `upload_queue` stores is a
+   `MediaStore.Files` one, and what a receiver reading it through a grant gets back
+   (location redacted or not, by the *receiver's* `ACCESS_MEDIA_LOCATION`) isn't ours to
+   decide; one delivery path also means one file name and size behaviour for receivers.
+3. **Otherwise** `PhotoDetailRepository.downloadOriginalToFile` streams and decrypts into
+   the share directory: one crypto segment in memory whatever the size, so a 2 GB video
+   is fine. Never `downloadOriginal`, whose 48 MiB in-memory cap exists for display.
+
+The sheet becomes a progress view ("Preparing 4 of 12 · 31 / 84 MB") with **Cancel**,
+which cancels the jobs and deletes the batch. Preparation runs in `viewModelScope`, not
+WorkManager: it is something the user is watching. It carries on while the app is in the
+background (the activity isn't destroyed by that), and a process death simply loses it;
+the next start's sweep removes whatever it left. Progress advances per finished file. Before starting, `StatFs` on `cacheDir` must show the
+downloads' total plus 10 % free, else "Not enough space to prepare these files (84 MB
+needed)". A photo that fails (404, decrypt failure, network) doesn't sink the batch:
+the rest are shared and the sheet says "2 photos couldn't be prepared" with Retry.
+
+Downloading needs the master key, which is normally already in memory: it stays there
+for the whole session, backgrounding included, and is only cleared by sign-out or account
+deletion (see "Auth and key unlock"). So in practice Share never prompts. If the key is
+absent the whole app is already in its locked state (see "Locked state"); a share that
+somehow starts without it fails with that same unlock prompt rather than half-working
+through the local fast path.
+
+### Handing over
+
+* A `FileProvider` (`${applicationId}.share`, exported `false`,
+  `grantUriPermissions="true"`) serving only `cacheDir/share/`. Its `OpenableColumns`
+  give receivers the real `DISPLAY_NAME` and `SIZE`.
+* One file: `ACTION_SEND` with `EXTRA_STREAM`. Several: `ACTION_SEND_MULTIPLE` with an
+  `EXTRA_STREAM` list. Both also set `ClipData` with every URI and
+  `FLAG_GRANT_READ_URI_PERMISSION`: the grant only reaches the chosen app through
+  `Intent.createChooser` when the URIs are in `ClipData`.
+* MIME type: the exact one when every file shares it (`image/jpeg`), else the common
+  top-level (`image/*`, `video/*`), else `*/*`. A mixed photos+videos share as `*/*`
+  hides targets that only declare `image/*`; that is the receiver's declaration, not
+  something to paper over.
+* No `EXTRA_TEXT`, no `EXTRA_SUBJECT`: nothing beyond the files leaves.
+
+### Lifetime of the plaintext copies
+
+There is no signal for "the receiver is done reading". Signal and WhatsApp copy at
+once; Gmail can read the attachment only when the message is sent, possibly from a
+saved draft much later. Deleting on return from the chooser would break exactly those.
+
+So each share is a batch directory, `cacheDir/share/<ULID>/`, and batches are swept:
+
+* older than **24 h**, at app start and when a new share begins;
+* **all of them** on sign-out (`AuthRepository.signOut`, which account deletion also
+  goes through), alongside the region tiles.
+
+Plaintext therefore sits in app-private storage for up to a day. That is the same
+exposure as Coil's plaintext thumbnail cache and "View original"'s temp files, and
+`cacheDir` is outside backup (`allowBackup="false"` anyway). The OS may also evict it
+under storage pressure, which only costs a late Gmail send.
+
+**Rejected:** a custom `ContentProvider` that decrypts on the fly from the network
+straight into the receiver's read, leaving nothing at rest. Its descriptors are pipes,
+so not seekable (video receivers seek, some read the header twice), it has no `SIZE`
+before reading everything, and every read fails if the app's process is killed or the
+key is locked by the time the receiver gets to it, which for Gmail is routine.
+
+### Privacy documents
+
+Nothing goes to the author or the server that "View original" doesn't already send.
+What changes is that original bytes, with location unless removed, can leave the
+device to an app the user chooses. That is a user-initiated transfer, which Play's
+Data Safety form doesn't count as sharing; `docs/play/privacy-policy.md` and
+`data-safety.md` should still get one sentence each saying the app can pass originals
+to other apps when the user asks, and that location is removed by default.
+
+### Testing
+
+* JVM: MIME reduction, name-collision layout, the local-fast-path decision (size/mtime
+  match, row not `DONE`, URI gone), the 24 h sweep and the sign-out wipe, the
+  partial-failure result.
+* Instrumented: share a photo through the `FileProvider` URI and read it back via
+  `ContentResolver` as another caller would — bytes equal the original, `DISPLAY_NAME`
+  and `SIZE` right; with Remove location on, `ExifInterface` finds no `TAG_GPS_*` and a
+  video's `loci`/`©xyz` box reads as `free`.
+* By hand: one photo to Signal, ten to WhatsApp as documents, a video to Gmail sent from
+  a draft the next morning (the 24 h case).
+
 ## Reviewer preview mode
 
 The Play Console offers two ways to satisfy the account-access requirement for an app
@@ -986,7 +1315,15 @@ canonical source, so it's treated like the application ID rather than like
 
 ## Open questions
 
-None outstanding. Cross-language format compatibility is settled under
+* **Sharing HEIC to receivers that can't read it.** "Sharing originals" sends HEIC as
+  HEIC. Some desktop mail clients still can't open it; a "Convert to JPEG" switch in the
+  share sheet would fix that at the cost of no longer being the original. Not decided;
+  wait to see whether it bites.
+* **Remove location by default when sharing?** Chosen as on, the privacy-preserving
+  default. The cost is that a user sharing to their own Drive for safekeeping gets a
+  stripped copy unless they flip it; revisit if that turns out to be the common case.
+
+Nothing else outstanding. Cross-language format compatibility is settled under
 "Interoperability" in `design.md`: a published spec plus Tink conformance vectors,
 rather than Kotlin Multiplatform, which wouldn't have helped the Python and Go clients
 that need to import and export.

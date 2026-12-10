@@ -11,6 +11,7 @@ import fr.enry.archivist.ui.search.OverlayEffect.FOCUS_FIELD
 import fr.enry.archivist.ui.search.OverlayEffect.HIDE_KEYBOARD
 import fr.enry.archivist.ui.search.OverlayEffect.OPEN_SETTINGS
 import fr.enry.archivist.ui.search.OverlayEffect.REVALIDATE
+import fr.enry.archivist.ui.search.OverlayEffect.START_SELECTION
 import fr.enry.archivist.ui.search.OverlayMode.COLLAPSED
 import fr.enry.archivist.ui.search.OverlayMode.EXPANDED
 import fr.enry.archivist.ui.search.OverlayMode.SEARCHING
@@ -129,6 +130,14 @@ class PlaceSearchStateTest {
     }
 
     @Test
+    fun `Share in B collapses the card and starts selecting`() {
+        assertEquals(t(COLLAPSED, setOf(START_SELECTION)), reduceOverlay(EXPANDED, true, OverlayEvent.SharePicked))
+        // The actions are hidden in C and A: nothing to pick.
+        assertFalse(reduceOverlay(SEARCHING, false, OverlayEvent.SharePicked).consumed)
+        assertFalse(reduceOverlay(COLLAPSED, false, OverlayEvent.SharePicked).consumed)
+    }
+
+    @Test
     fun `the vocabulary status`() {
         assertEquals(VocabularyStatus.LOADING, vocabularyStatus(loaded = false, cached = false, syncing = false, failed = false))
         assertEquals(VocabularyStatus.LOADING, vocabularyStatus(loaded = true, cached = false, syncing = true, failed = false))
@@ -172,7 +181,7 @@ class PlaceSearchViewModelTest {
         fun `reopening keeps the query and ticks, a reset starts over, and a revalidated vocabulary keeps the ticks`() =
             runTest(dispatcher) {
                 cache.value = vocabulary
-                val vm = PlaceSearchViewModel(repo)
+                val vm = PlaceSearchViewModel(repo, noNotes())
                 advanceUntilIdle()
                 vm.onQueryChange("paris")
                 vm.toggle("PLACE#2")
@@ -189,4 +198,11 @@ class PlaceSearchViewModelTest {
                 assertEquals("", vm.selection.value.query)
                 assertNull(vm.selection.value.toFilter())
             }
+    }
+
+/** A [fr.enry.archivist.data.repo.NoteRepository] with no notes, for the place-only tests. */
+private fun noNotes(): fr.enry.archivist.data.repo.NoteRepository =
+    org.mockito.kotlin.mock {
+        on { index } doReturn kotlinx.coroutines.flow.MutableStateFlow(fr.enry.archivist.data.repo.NoteIndex.LOCKED)
+        on { matches(org.mockito.kotlin.any()) } doReturn emptyList()
     }

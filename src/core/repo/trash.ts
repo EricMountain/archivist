@@ -10,6 +10,7 @@ import { facetGsiPk, mediaPk, metaSk, sortKey, timelineGsi1Pk, trashGsi1Pk } fro
 import { getAssetPartition } from "./media";
 import { histogramAdd, histogramRemove } from "./histogram";
 import { placesAdd, placesRemove } from "./places";
+import { noteGuard, noteRowAdd, noteRowRemove } from "./notes";
 import type { Place } from "../items";
 
 export async function trashAsset(
@@ -29,13 +30,14 @@ export async function trashAsset(
         Key: { pk, sk: metaSk() },
         UpdateExpression:
           "SET timelinePk = :trash, timelineSk = :dsk, deletedAt = :now, deletedBy = :dev",
-        ConditionExpression: `attribute_not_exists(deletedAt) AND ${placeGuard(meta.place)}`,
+        ConditionExpression: `attribute_not_exists(deletedAt) AND ${placeGuard(meta.place)} AND ${noteGuard(meta).condition}`,
         ExpressionAttributeValues: {
           ":trash": trashGsi1Pk(ownerId),
           ":dsk": sortKey(deletedAt, photoId),
           ":now": deletedAt,
           ":dev": deletedBy,
           ...placeGuardValues(meta.place),
+          ...noteGuard(meta).values,
         },
       },
     },
@@ -52,6 +54,8 @@ export async function trashAsset(
   // and the place vocabulary (empty when the asset has no place).
   items.push(...histogramRemove(ownerId, meta.takenAt, meta.tzOffsetMin));
   items.push(...placesRemove(ownerId, meta.place));
+  // And the note search copy: a trashed photo keeps its note but never matches a search.
+  items.push(...noteRowRemove(ownerId, photoId, meta));
 
   await runOrConflict(items, "asset is already trashed");
 }
@@ -69,11 +73,12 @@ export async function restoreAsset(ownerId: string, photoId: string): Promise<vo
         Key: { pk, sk: metaSk() },
         UpdateExpression:
           "SET timelinePk = :live, timelineSk = :tsk REMOVE deletedAt, deletedBy",
-        ConditionExpression: `attribute_exists(deletedAt) AND ${placeGuard(meta.place)}`,
+        ConditionExpression: `attribute_exists(deletedAt) AND ${placeGuard(meta.place)} AND ${noteGuard(meta).condition}`,
         ExpressionAttributeValues: {
           ":live": timelineGsi1Pk(ownerId),
           ":tsk": sortKey(meta.takenAt, photoId),
           ...placeGuardValues(meta.place),
+          ...noteGuard(meta).values,
         },
       },
     },
@@ -94,6 +99,7 @@ export async function restoreAsset(ownerId: string, photoId: string): Promise<vo
   // vocabulary.
   items.push(...histogramAdd(ownerId, meta.takenAt, meta.tzOffsetMin));
   items.push(...placesAdd(ownerId, meta.place));
+  items.push(...noteRowAdd(ownerId, photoId, meta));
 
   await runOrConflict(items, "asset was already restored");
 }

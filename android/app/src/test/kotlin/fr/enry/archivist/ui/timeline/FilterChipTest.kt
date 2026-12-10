@@ -28,6 +28,15 @@ class FilterChipTest {
             chipLabel(PlaceFilter("paris", (1..21).map { place("$it", "P$it", 1) }, 1912), Locale.ENGLISH),
         )
         assertEquals("zzz · no places", chipLabel(PlaceFilter("zzz", emptyList(), 0), Locale.ENGLISH))
+        val notes = fr.enry.archivist.ui.search.NoteFilter("harb", "Harb", 3)
+        assertEquals("notes: Harb · 3", chipLabel(PlaceFilter("", emptyList(), 3, notes), Locale.ENGLISH))
+        val scoped = notes.copy(scope = setOf("PLACE:1"))
+        assertEquals("Kyoto · notes: Harb", chipLabel(PlaceFilter("kyo", listOf(place("1", "Kyoto", 4)), 3, scoped, photoCountExact = false), Locale.ENGLISH))
+        assertEquals(
+            "paris · 21 places · notes: Harb",
+            chipLabel(PlaceFilter("paris", (1..21).map { place("$it", "P$it", 1) }, 3, scoped, photoCountExact = false), Locale.ENGLISH),
+        )
+        assertEquals("zzz · no places · notes: Harb", chipLabel(PlaceFilter("zzz", emptyList(), 0, notes.copy(scope = emptySet())), Locale.ENGLISH))
     }
 
     @Test
@@ -53,5 +62,14 @@ class FilterChipTest {
         assertEquals(FilteredContentState.ERROR, filteredContentState(some, 0, idle, error, true))
         assertEquals(FilteredContentState.EMPTY, filteredContentState(some, 0, idle, idle, true))
         assertEquals(FilteredContentState.CONTENT, filteredContentState(some, 3, idle, error, true))
+    }
+
+    @Test
+    fun `the filtered grid's messages name a note search`() {
+        assertEquals("No photos in these places any more.", filterMessages(PlaceFilter("kyo", emptyList(), 0)).empty)
+        val notes = fr.enry.archivist.ui.search.NoteFilter("harb", "harb", 3)
+        assertEquals("No notes match.", filterMessages(PlaceFilter("", emptyList(), 0, notes.copy(n = 0))).noSelection)
+        assertEquals("No photos in these places have a matching note.", filterMessages(PlaceFilter("kyo", emptyList(), 3, notes.copy(scope = setOf("REGION:JP.22")))).empty)
+        assertEquals("No places selected.", filterMessages(PlaceFilter("zzz", emptyList(), 0, notes.copy(scope = emptySet()))).noSelection)
     }
 }

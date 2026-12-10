@@ -2,6 +2,7 @@ package fr.enry.archivist.data.repo
 
 import fr.enry.archivist.crypto.Aad
 import fr.enry.archivist.crypto.ImageLockedException
+import fr.enry.archivist.crypto.NoteCodec
 import fr.enry.archivist.crypto.ObjectRef
 import fr.enry.archivist.crypto.StreamingCipher
 import fr.enry.archivist.crypto.WholeObjectCipher
@@ -85,6 +86,12 @@ data class PhotoDetail(
     /** `#META.place`, the server-readable approximate location (design.md "Location").
      * The precise coordinates are in [exif], when it decrypted. */
     val place: PlaceDto? = null,
+    /** The decrypted note (design.md "Notes"); null when there is none, or it couldn't be
+     * decrypted ([noteDecryptFailed] tells the two apart). */
+    val note: String? = null,
+    /** `#META.noteRev`: what an edit sends as `ifRev`. 0 before the first note. */
+    val noteRev: Int = 0,
+    val noteDecryptFailed: Boolean = false,
 )
 
 /**
@@ -108,8 +115,8 @@ class PhotoDetailRepository
         private val archivistApiFactory: ArchivistApiFactory,
         private val masterKeyHolder: MasterKeyHolder,
         private val okHttpClient: OkHttpClient,
-    ) : OriginalDownloader {
-        suspend fun fetchDetail(photoId: String): PhotoDetail {
+    ) : OriginalDownloader, fr.enry.archivist.share.PhotoDetailSource {
+        override suspend fun fetchDetail(photoId: String): PhotoDetail {
             val instance = instanceStore.current.first() ?: throw IOException("no connected instance")
             val api = archivistApiFactory.create(instance.host, instance.document.region, instance.document.cognito.clientId)
             val response = api.getPhoto(photoUrl(instance.document.apiBase, photoId))
@@ -118,6 +125,7 @@ class PhotoDetailRepository
 
         private fun PhotoDetailResponse.toDetail(): PhotoDetail {
             val exif = decryptExif(meta.photoId, meta.encDek, meta.exifEnc, meta.exifIv)
+            val note = decryptNote(meta.photoId, meta.encDek, meta.noteEnc, meta.noteIv)
             return PhotoDetail(
                 photoId = meta.photoId,
                 stem = meta.stem,
@@ -145,7 +153,25 @@ class PhotoDetailRepository
                 exif = exif?.blob,
                 facets = facets,
                 place = meta.place,
+                note = note,
+                noteRev = meta.noteRev,
+                noteDecryptFailed = meta.noteEnc != null && note == null,
             )
+        }
+
+        /** Null when there's no note, or it couldn't be decrypted (locked, or a key or
+         * tamper mismatch). */
+        private fun decryptNote(
+            photoId: String,
+            encDek: String,
+            noteEnc: String?,
+            noteIv: String?,
+        ): String? {
+            if (noteEnc == null || noteIv == null) return null
+            val masterKey = masterKeyHolder.current.value ?: return null
+            return runCatching {
+                NoteCodec.decrypt(masterKey.unwrapDek(decode(encDek)), photoId, decode(noteIv), decode(noteEnc))
+            }.getOrNull()
         }
 
         /** Null when there's nothing to decrypt ([encExif] absent) or decryption

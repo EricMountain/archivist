@@ -40,6 +40,12 @@ import androidx.sqlite.execSQL
  * Version 9 added `facet_streams` and `facet_stream_rows` (timeline place filter step 2):
  * a client-only session cache of per-place facet pages, see [FacetStreamEntity]. Plain
  * `CREATE TABLE`s ([MIGRATION_8_9]); nothing existing changes.
+ *
+ * Version 10 added `device_photos` ([DevicePhotoEntity]), also a plain `CREATE TABLE`
+ * ([MIGRATION_9_10]).
+ *
+ * Version 11 added `note_rows` and `note_sync` ([NoteRowEntity], [NoteSyncEntity]): the
+ * note search copy, plain `CREATE TABLE`s ([MIGRATION_10_11]).
  */
 @Database(
     entities = [
@@ -55,8 +61,11 @@ import androidx.sqlite.execSQL
         PlaceVocabularyEntity::class,
         FacetStreamEntity::class,
         FacetStreamRowEntity::class,
+        DevicePhotoEntity::class,
+        NoteRowEntity::class,
+        NoteSyncEntity::class,
     ],
-    version = 9,
+    version = 11,
     exportSchema = true,
 )
 @TypeConverters(Converters::class)
@@ -82,6 +91,10 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun placeVocabularyDao(): PlaceVocabularyDao
 
     abstract fun facetStreamDao(): FacetStreamDao
+
+    abstract fun devicePhotoDao(): DevicePhotoDao
+
+    abstract fun noteDao(): NoteDao
 }
 
 val MIGRATION_4_5 =
@@ -178,5 +191,40 @@ val MIGRATION_8_9 =
                 "CREATE INDEX IF NOT EXISTS `index_facet_stream_rows_streamKey_takenAt` " +
                     "ON `facet_stream_rows` (`streamKey`, `takenAt`)",
             )
+        }
+    }
+
+/**
+ * Adds `device_photos` (see [DevicePhotoEntity]), empty; the first refresh fills it.
+ * Touches nothing else. The statements are Room's own `createSql` from
+ * `schemas/.../10.json`. Connection form for the same reason as [MIGRATION_6_7].
+ */
+val MIGRATION_9_10 =
+    object : androidx.room.migration.Migration(9, 10) {
+        override fun migrate(connection: SQLiteConnection) {
+            connection.execSQL(
+                "CREATE TABLE IF NOT EXISTS `device_photos` (`photoId` TEXT NOT NULL, `localUri` TEXT NOT NULL, " +
+                    "`takenAt` TEXT NOT NULL, `tzOffsetMin` INTEGER NOT NULL, `mime` TEXT NOT NULL, " +
+                    "`width` INTEGER NOT NULL, `height` INTEGER NOT NULL, PRIMARY KEY(`photoId`))",
+            )
+            connection.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS `index_device_photos_localUri` ON `device_photos` (`localUri`)")
+            connection.execSQL("CREATE INDEX IF NOT EXISTS `index_device_photos_takenAt` ON `device_photos` (`takenAt`)")
+        }
+    }
+
+/**
+ * Adds `note_rows` and `note_sync` (see [NoteRowEntity]), empty; the first note sync fills
+ * them. Touches nothing else. The statements are Room's own `createSql` from
+ * `schemas/.../11.json`. Connection form for the same reason as [MIGRATION_6_7].
+ */
+val MIGRATION_10_11 =
+    object : androidx.room.migration.Migration(10, 11) {
+        override fun migrate(connection: SQLiteConnection) {
+            connection.execSQL(
+                "CREATE TABLE IF NOT EXISTS `note_rows` (`photoId` TEXT NOT NULL, `takenAt` TEXT NOT NULL, " +
+                    "`tzOffsetMin` INTEGER NOT NULL, `enc` TEXT NOT NULL, `iv` TEXT NOT NULL, `encDek` TEXT NOT NULL, " +
+                    "`encKeyId` TEXT NOT NULL, PRIMARY KEY(`photoId`))",
+            )
+            connection.execSQL("CREATE TABLE IF NOT EXISTS `note_sync` (`id` INTEGER NOT NULL, `etag` TEXT, PRIMARY KEY(`id`))")
         }
     }

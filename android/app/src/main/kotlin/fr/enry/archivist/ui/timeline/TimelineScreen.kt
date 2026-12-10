@@ -10,12 +10,16 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.isImeVisible
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.width
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import fr.enry.archivist.share.ShareRequest
 import fr.enry.archivist.ui.search.OverlayEffect
+import fr.enry.archivist.ui.search.noteStatusLine
 import fr.enry.archivist.ui.search.OverlayEvent
 import fr.enry.archivist.ui.search.OverlayMode
 import fr.enry.archivist.ui.search.PlaceFilter
@@ -25,6 +29,7 @@ import fr.enry.archivist.ui.search.overlayHandlesBack
 import fr.enry.archivist.ui.search.reduceOverlay
 import android.content.Context
 import android.content.ContextWrapper
+import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -36,6 +41,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -52,6 +58,7 @@ import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
@@ -75,6 +82,7 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -87,6 +95,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
+import fr.enry.archivist.R
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -99,8 +111,11 @@ import androidx.paging.compose.itemContentType
 import androidx.paging.compose.itemKey
 import coil3.compose.AsyncImage
 import fr.enry.archivist.crypto.EncryptedThumbRef
+import androidx.compose.runtime.snapshots.Snapshot
 import fr.enry.archivist.data.local.db.PhotoEntity
 import fr.enry.archivist.data.local.db.TimelineKey
+import fr.enry.archivist.data.local.db.deviceUri
+import fr.enry.archivist.data.local.db.isDevicePhotoId
 import fr.enry.archivist.data.local.db.localDate
 import fr.enry.archivist.data.repo.TimelineBounds
 import fr.enry.archivist.data.repo.TimelineHistogram
@@ -117,9 +132,14 @@ import fr.enry.archivist.ui.preview.GRID_PREVIEW_SETTLE_MS
 import fr.enry.archivist.ui.preview.VideoPreview
 import fr.enry.archivist.ui.preview.previewRef
 import fr.enry.archivist.ui.preview.selectPlayingIndices
+import fr.enry.archivist.ui.share.ShareSheet
+import fr.enry.archivist.ui.share.ShareUiState
+import fr.enry.archivist.ui.share.ShareViewModel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.withTimeoutOrNull
 
@@ -340,8 +360,10 @@ fun TimelineScreen(
         // Carried over from the previous list whenever the two share a photo (see
         // carriedLead); from the histogram only for a fresh window.
         val leadTracker = remember { LeadTracker() }
+        val ids = items.itemSnapshotList.items.map { it.photoId }
+        val staysAtNewest = rememberStaysAtNewest(gridState, ids)
         val lead =
-            leadTracker.leadFor(items.itemSnapshotList.items.map { it.photoId }, columns) {
+            leadTracker.leadFor(ids, columns, atNewest = staysAtNewest) {
                 leadingCells(items.itemCount, columns, ranks) { i -> items.peek(i)?.localDate() }
             }
 
@@ -423,7 +445,7 @@ fun TimelineScreen(
             // it's announced — a slow fetch could otherwise use it all up before there was
             // anything to hold.
             withTimeoutOrNull(JUMP_LANDING_WAIT_MS) {
-                snapshotFlow { landingIndex(jumpItems, jump.landing) != null }.first { it }
+                snapshotFlow { landingIndex(jumpItems, jump.focus ?: jump.landing) != null }.first { it }
             }
             withTimeoutOrNull(JUMP_SCROLL_SETTLE_WINDOW_MS) {
                 snapshotFlow { jumpGrid.isScrollInProgress }.first { it }
@@ -440,12 +462,38 @@ fun TimelineScreen(
             // for a frame or more: a flash of a completely different part of the timeline
             // (logged 2026-09-29: the old list jumped to 26 Sep, 250ms before the jump's
             // 22 Nov window arrived).
+            val jumpLead = if (filtered) filteredLead else lead
             PinGridTo(
                 gridState = if (filtered) filteredGridState else gridState,
-                target = landingTarget(jumpItems, jump.landing, jump.position),
-                lead = if (filtered) filteredLead else lead,
+                target = landingTarget(jumpItems, jump.landing, jump.position, jump.focus, columns, jumpLead),
+                lead = jumpLead,
                 photoIdAt = { i -> if (i in 0 until jumpItems.itemCount) jumpItems.peek(i)?.photoId else null },
             )
+        }
+
+        // After PinGridTo: a landing held at the present must give way too. Requested from
+        // composition, like it, so no frame shows the old position.
+        if (staysAtNewest) gridState.requestScrollToItem(0)
+
+        // Tells the paging source where the grid is, for its next restart: the middle
+        // photo of the last layout, which Paging's own anchor (the last cell *read*) isn't
+        // — see TimelineJumpCoordinator.viewportKey. Not while a jump holds the grid: it
+        // is then still showing the list being left, and the landing is the anchor.
+        // The cell's key is checked against the list, so a layout of a list since
+        // replaced reports nothing.
+        LaunchedEffect(gridState, items) {
+            snapshotFlow {
+                if (pinnedJump != null) return@snapshotFlow null
+                val visible = gridState.layoutInfo.visibleItemsInfo
+                val middle = visible.getOrNull(visible.size / 2) ?: return@snapshotFlow null
+                Snapshot.withoutReadObservation {
+                    middle.index
+                        .takeIf { it < items.itemCount }
+                        ?.let(items::peek)
+                        ?.takeIf { it.photoId == middle.key }
+                        ?.let { TimelineKey(it.takenAt, it.photoId) }
+                }
+            }.filterNotNull().distinctUntilChanged().collect(viewModel::onViewport)
         }
 
         // Plan step 2.12: which photo the detail screen is open on, if any. Plain local
@@ -457,6 +505,9 @@ fun TimelineScreen(
         // Opened from the filtered grid: the filter's loaded photos, live (place filter
         // step 7), so a swipe stays inside the filter and loads more at its end.
         var detailSource by remember { mutableStateOf<DetailSwipeSource>(DetailSwipeSource.Timeline) }
+        // "Show in timeline" from a photo opened in filter mode: the photo to find once the
+        // grid is back (the LaunchedEffect after dispatch below).
+        var showInTimeline by remember { mutableStateOf<PhotoEntity?>(null) }
         // Plan step 2.14: Settings (which now also hosts Trash — see its own doc) is the
         // permanent entry point 2.13 deferred. Same "standalone screen, plain local
         // toggle" pattern as selectedPhotoId above.
@@ -472,7 +523,21 @@ fun TimelineScreen(
             // handled independently of this navigation -- see
             // TimelineJumpCoordinator.stageAndAnnounceLanding's own doc -- so this stays the
             // plain "close the screen" it always was, with no repair-awareness needed here.
-            DetailScreen(initialPhoto = openPhoto, onBack = { selectedPhoto = null }, modifier = padded, swipeSource = detailSource)
+            DetailScreen(
+                initialPhoto = openPhoto,
+                onBack = { selectedPhoto = null },
+                modifier = padded,
+                swipeSource = detailSource,
+                onShowInTimeline =
+                    if (detailSource is DetailSwipeSource.Filter) {
+                        { photo ->
+                            selectedPhoto = null
+                            showInTimeline = photo
+                        }
+                    } else {
+                        null
+                    },
+            )
             return@PermissionOnboardingScreen
         }
 
@@ -497,6 +562,7 @@ fun TimelineScreen(
         val selection by searchViewModel.selection.collectAsStateWithLifecycle()
         val vocabularyStatus by searchViewModel.status.collectAsStateWithLifecycle()
         val hasPlaces by searchViewModel.hasPlaces.collectAsStateWithLifecycle()
+        val notesUnlocked by searchViewModel.notesUnlocked.collectAsStateWithLifecycle()
 
         fun dispatch(event: OverlayEvent) {
             val transition = reduceOverlay(overlayMode, activeFilter != null, event)
@@ -516,8 +582,24 @@ fun TimelineScreen(
                         keyboard?.hide()
                     }
                     OverlayEffect.OPEN_SETTINGS -> showSettings = true
+                    OverlayEffect.START_SELECTION -> viewModel.startSelecting()
                 }
             }
+        }
+
+        // "Show in timeline": move the unfiltered grid to the photo first, then clear the
+        // filter, so the filtered grid stays up meanwhile rather than the unfiltered one
+        // flashing at its old position. A failed jump (offline, photo not cached) leaves
+        // the filter as it was, and says so.
+        val context = LocalContext.current
+        LaunchedEffect(showInTimeline) {
+            val photo = showInTimeline ?: return@LaunchedEffect
+            if (viewModel.showInTimeline(photo)) {
+                dispatch(OverlayEvent.ChipClear)
+            } else {
+                Toast.makeText(context, "Couldn't load this photo's place in the timeline. Check your connection.", Toast.LENGTH_LONG).show()
+            }
+            showInTimeline = null
         }
 
         // Every keystroke and tick goes to the view model, which debounces it (F6).
@@ -526,11 +608,25 @@ fun TimelineScreen(
         // With the keyboard open, the IME takes Back itself (it closes the keyboard).
         BackHandler(enabled = overlayHandlesBack(overlayMode, filterActive)) { dispatch(OverlayEvent.Back(imeVisible)) }
 
+        // Sharing originals (android.md): Share in the `⋮` menu enters selection mode, and
+        // in it a tap toggles instead of opening the photo. Registered after the overlay's
+        // handler so Back leaves selection mode first.
+        val photoSelection by viewModel.photoSelection.collectAsStateWithLifecycle()
+        val shareViewModel: ShareViewModel = hiltViewModel()
+        val shareState by shareViewModel.state.collectAsStateWithLifecycle()
+        // The chooser has the files: the selection has done its job.
+        LaunchedEffect(shareState is ShareUiState.Launch) {
+            if (shareState is ShareUiState.Launch) viewModel.clearSelection()
+        }
+        BackHandler(enabled = photoSelection.active) { viewModel.clearSelection() }
+        val selectionHooks = GridSelectionHooks(photoSelection, viewModel::sweepSelected)
+
         // The chip hides while the grid moves, while the rail is held, and while the date
         // bubbles linger after either (F9): one shared state, so the two cross-fade.
         val shownGrid = if (filterActive) filteredGridState else gridState
         val scrollActive by rememberScrollActivity(shownGrid)
         var railHeld by remember { mutableStateOf(false) }
+        KeepGridOnPhoto(gridState, ids, enabled = pinnedJump == null && !staysAtNewest && !railHeld && !filterActive)
 
         // As for the unfiltered grid's hasStartedLoading, per set of places.
         var filteredStarted by remember(filterKeys) { mutableStateOf(false) }
@@ -585,17 +681,23 @@ fun TimelineScreen(
                     contentPadding = contentPadding,
                     bubblesVisible = scrollActive,
                     onPhotoClick = {
-                        detailSource = DetailSwipeSource.Timeline
-                        selectedPhoto = it
+                        if (photoSelection.active) {
+                            viewModel.toggleSelected(it.photoId)
+                        } else {
+                            detailSource = DetailSwipeSource.Timeline
+                            selectedPhoto = it
+                        }
                     },
                     onScrub = viewModel::onScrubTo,
                     onCommit = viewModel::onJumpCommitted,
                     onHeldChange = { railHeld = it },
+                    selectionHooks = selectionHooks,
                     modifier = Modifier.fillMaxSize(),
                 )
             } else {
                 FilteredTimeline(
                     state = filteredState,
+                    messages = filterMessages(activeFilter),
                     items = filteredItems,
                     host = host,
                     gridState = filteredGridState,
@@ -605,14 +707,19 @@ fun TimelineScreen(
                     topInset = topInset,
                     bubblesVisible = scrollActive,
                     onPhotoClick = {
-                        detailSource = DetailSwipeSource.Filter(filter.streams)
-                        selectedPhoto = it
+                        if (photoSelection.active) {
+                            viewModel.toggleSelected(it.photoId)
+                        } else {
+                            detailSource = DetailSwipeSource.Filter(filter.streams)
+                            selectedPhoto = it
+                        }
                     },
                     onScrub = viewModel::onScrubTo,
                     onCommit = viewModel::onJumpCommitted,
                     onHeldChange = { railHeld = it },
                     onHoldBeyond = viewModel::loadOlderFiltered,
                     onClearFilter = { dispatch(OverlayEvent.ChipClear) },
+                    selectionHooks = selectionHooks,
                     modifier = Modifier.fillMaxSize(),
                 )
             }
@@ -621,7 +728,7 @@ fun TimelineScreen(
             var chipFilter by remember { mutableStateOf<PlaceFilter?>(null) }
             if (filter != null) chipFilter = filter
             AnimatedVisibility(
-                visible = filter != null && chipVisible(filterActive, overlayMode, scrollActive, railHeld),
+                visible = filter != null && !photoSelection.active && chipVisible(filterActive, overlayMode, scrollActive, railHeld),
                 enter = fadeIn(tween(150)),
                 exit = fadeOut(tween(300)),
                 modifier = Modifier.align(Alignment.TopStart),
@@ -658,8 +765,22 @@ fun TimelineScreen(
                 )
             }
 
+            if (photoSelection.active) {
+                SelectionBar(
+                    selection = photoSelection,
+                    onClear = viewModel::clearSelection,
+                    onShare = { shareViewModel.start(photoSelection.ids.map { ShareRequest(it) }) },
+                    modifier =
+                        Modifier
+                            .align(Alignment.TopStart)
+                            .offset { IntOffset(cardOffset.side, cardOffset.top) }
+                            .width(maxWidth - with(density) { (cardOffset.side * 2).toDp() }),
+                )
+            }
+            ShareSheet(shareViewModel)
+
             val aboveKeyboard = maxHeight - WindowInsets.ime.asPaddingValues().calculateBottomPadding()
-            MenuPanel(
+            if (!photoSelection.active) MenuPanel(
                 mode = overlayMode,
                 query = selection.query,
                 availableWidth = maxWidth - with(density) { (cardOffset.side * 2).toDp() },
@@ -690,8 +811,39 @@ fun TimelineScreen(
                     )
                 },
                 modifier = Modifier.align(Alignment.TopEnd),
+                notes =
+                    NoteFieldState(
+                        query = selection.noteQuery,
+                        onQueryChange = {
+                            searchViewModel.onNoteQueryChange(it)
+                            reportSelection()
+                        },
+                        status = noteStatusLine(selection, notesUnlocked),
+                    ),
             )
         }
+    }
+}
+
+/** The filtered grid's messages for [filter]: about places, or about a note search
+ * (notes plan N4), alone or narrowed by places. */
+internal data class FilterMessages(
+    val noSelection: String,
+    val error: String,
+    val empty: String,
+)
+
+internal fun filterMessages(filter: PlaceFilter?): FilterMessages {
+    val notes = filter?.notes
+    return when {
+        notes == null -> FilterMessages("No places selected.", "Couldn't load photos for these places.", "No photos in these places any more.")
+        notes.scope == null -> FilterMessages("No notes match.", "Couldn't load photos with matching notes.", "No photos with matching notes any more.")
+        else ->
+            FilterMessages(
+                if (notes.scope.isEmpty()) "No places selected." else "No notes match.",
+                "Couldn't load photos with matching notes.",
+                "No photos in these places have a matching note.",
+            )
     }
 }
 
@@ -748,20 +900,37 @@ private fun landingIndex(
     return null
 }
 
-/** The fractional index to land a jump on: [landing] itself, moved on through its day by
- * [position]'s progress when [landing] is in [position]'s day — so a release rests where
- * the finger was within the day rather than hopping back to the day's first photo. Null
- * when [landing] isn't in [items] (see [landingIndex]). */
+/** The fractional index to land a jump on: the start of [focus]'s row once it's in
+ * [items] ("Show in timeline"; the start, so the grid isn't left partway down the row);
+ * otherwise [landing] itself, moved on through its day by [position]'s
+ * progress when [landing] is in [position]'s day — so a release rests where the finger
+ * was within the day rather than hopping back to the day's first photo. Null when
+ * [landing] isn't in [items] (see [landingIndex]). */
 private fun landingTarget(
     items: LazyPagingItems<PhotoEntity>,
     landing: TimelineKey?,
     position: RailPosition,
+    focus: TimelineKey?,
+    columns: Int,
+    lead: Int,
 ): Float? {
+    if (focus != null) landingIndex(items, focus)?.let { return rowStartIndex(it, columns, lead).toFloat() }
     val first = landingIndex(items, landing) ?: return null
     val day = position.day ?: return first.toFloat()
     val range = dayRange(items.itemCount, day) { i -> items.peek(i)?.localDate() }
     if (range == null || range.first != first) return first.toFloat()
     return dayTargetIndex(first, range.last - range.first + 1, position, items.itemCount)
+}
+
+/** The index of the first cell of [index]'s row, counting the [lead] empty cells before the
+ * first photo; negative (down to -[lead]) on the first row. */
+internal fun rowStartIndex(
+    index: Int,
+    columns: Int,
+    lead: Int,
+): Int {
+    val perRow = columns.coerceAtLeast(1)
+    return (index + lead) / perRow * perRow - lead
 }
 
 /** What [TimelineGrid] should render for the current combination of item count, refresh
@@ -847,6 +1016,7 @@ private fun TimelineGrid(
     onScrub: suspend (LocalDate?) -> Unit,
     onCommit: (RailPosition) -> Unit,
     onHeldChange: (Boolean) -> Unit,
+    selectionHooks: GridSelectionHooks,
     modifier: Modifier = Modifier,
 ) {
     when (contentState) {
@@ -893,6 +1063,7 @@ private fun TimelineGrid(
                 onHeldChange = onHeldChange,
                 onHoldBeyond = null,
                 onRetryAppend = null,
+                selectionHooks = selectionHooks,
                 modifier = modifier,
             )
     }
@@ -940,6 +1111,7 @@ internal fun filteredContentState(
 @Composable
 private fun FilteredTimeline(
     state: FilteredContentState,
+    messages: FilterMessages,
     items: LazyPagingItems<PhotoEntity>,
     host: String?,
     gridState: LazyGridState,
@@ -954,25 +1126,26 @@ private fun FilteredTimeline(
     onHeldChange: (Boolean) -> Unit,
     onHoldBeyond: suspend () -> Boolean,
     onClearFilter: () -> Unit,
+    selectionHooks: GridSelectionHooks,
     modifier: Modifier = Modifier,
 ) {
     // Below the top band (chip and `⋮`), so a message never sits under them.
     val messagePadding = PaddingValues(top = topInset + MENU_MARGIN * 2 + MENU_BUTTON_SIZE)
     when (state) {
         FilteredContentState.NO_PLACES ->
-            FilterMessage("No places selected.", null, onRetry = null, onClearFilter, modifier.padding(messagePadding))
+            FilterMessage(messages.noSelection, null, onRetry = null, onClearFilter, modifier.padding(messagePadding))
         FilteredContentState.LOADING ->
             Box(modifier.padding(messagePadding).fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
         FilteredContentState.ERROR ->
             FilterMessage(
-                "Couldn't load photos for these places.",
+                messages.error,
                 "Check your connection and try again.",
                 onRetry = items::retry,
                 onClearFilter,
                 modifier.padding(messagePadding),
             )
         FilteredContentState.EMPTY ->
-            FilterMessage("No photos in these places any more.", null, onRetry = null, onClearFilter, modifier.padding(messagePadding))
+            FilterMessage(messages.empty, null, onRetry = null, onClearFilter, modifier.padding(messagePadding))
         FilteredContentState.CONTENT -> {
             val appendFailed = items.loadState.append is LoadState.Error || items.loadState.mediator?.append is LoadState.Error
             GridWithRail(
@@ -992,6 +1165,7 @@ private fun FilteredTimeline(
                 onHeldChange = onHeldChange,
                 onHoldBeyond = onHoldBeyond,
                 onRetryAppend = if (appendFailed) items::retry else null,
+                selectionHooks = selectionHooks,
                 modifier = modifier,
             )
         }
@@ -1038,6 +1212,7 @@ private fun GridWithRail(
     onHeldChange: (Boolean) -> Unit,
     onHoldBeyond: (suspend () -> Boolean)?,
     onRetryAppend: (() -> Unit)?,
+    selectionHooks: GridSelectionHooks,
     modifier: Modifier = Modifier,
 ) {
     Box(modifier.fillMaxSize().leaveSystemBarSwipesToTheSystem()) {
@@ -1069,7 +1244,7 @@ private fun GridWithRail(
             onHoldBeyond = onHoldBeyond,
         ) {
             Box(Modifier.fillMaxSize()) {
-                TimelinePhotoGrid(items, host, gridState, columns, lead, onPhotoClick, onRetryAppend, Modifier.fillMaxSize())
+                TimelinePhotoGrid(items, host, gridState, columns, lead, onPhotoClick, onRetryAppend, selectionHooks, Modifier.fillMaxSize())
                 // Above the grid, below the rail (which the scrollbar draws after
                 // this slot).
                 DateBubbleOverlay(items, gridState, topInset, bubblesVisible, Modifier.fillMaxSize())
@@ -1088,8 +1263,18 @@ private fun TimelinePhotoGrid(
     onPhotoClick: (PhotoEntity) -> Unit,
     // Non-null when loading the next page failed: a Retry cell at the end of the grid.
     onRetryAppend: (() -> Unit)?,
+    selectionHooks: GridSelectionHooks,
     modifier: Modifier = Modifier,
 ) {
+    val selecting = selectionHooks.selection.active
+    val gestures =
+        rememberGridSelectionGestures(
+            gridState,
+            // A photo not uploaded yet can't be selected: sharing works on archived ones.
+            photoIdAt = { i -> if (i in 0 until items.itemCount) items.peek(i)?.photoId?.takeUnless(::isDevicePhotoId) else null },
+            hooks = selectionHooks,
+        )
+
     // Which cells currently play their video preview (design.md, "Video preview clip").
     // Nothing plays while the grid is moving; once it has been still for
     // GRID_PREVIEW_SETTLE_MS, the first few visible cells that have a preview start, and
@@ -1120,13 +1305,40 @@ private fun TimelinePhotoGrid(
         }
     }
 
+    // Paging hears only about cells on screen: the first, last and middle of each layout.
+    // A cell renders with `peek`, which Paging doesn't count; `items[index]` there did.
+    // The grid also composes cells it doesn't show, and those reads were what kept
+    // Paging loading. Found live after "Show in timeline" (2026-12-06, the user's phone):
+    // after each page loaded above, cells near the old top were read again, still within
+    // the prefetch distance of the list's head. That started the next `PREPEND`, so the
+    // timeline fetched newer pages from the server every few seconds, untouched, until it
+    // would have reached the present. The list's size is part of the key, so a restart's
+    // new list hears about the same cells again.
+    LaunchedEffect(gridState, items) {
+        snapshotFlow {
+            val visible = gridState.layoutInfo.visibleItemsInfo
+            val count = items.itemCount
+            if (visible.isEmpty() || count == 0) {
+                null
+            } else {
+                Triple(visible.first().index.coerceAtMost(count - 1), visible.last().index.coerceAtMost(count - 1), count)
+            }
+        }.filterNotNull().distinctUntilChanged().collect { (first, last, _) ->
+            items[first]
+            items[last]
+            // Last, so Paging's anchor is the middle of the screen.
+            items[(first + last) / 2]
+        }
+    }
+
     LazyVerticalGrid(
         columns = GridCells.Fixed(columns),
         state = gridState,
         // No top padding for the cutout: it would show as a blank band above row 0 at
         // scroll offset 0 (app start, and wherever a rail jump lands). The grid runs
         // under the cutout; the bubbles and menu clear it via [topInset] instead.
-        modifier = modifier,
+        userScrollEnabled = gestures.userScrollEnabled,
+        modifier = modifier.then(gestures.modifier),
     ) {
         items(
             count = items.itemCount,
@@ -1137,14 +1349,16 @@ private fun TimelinePhotoGrid(
             span = { index -> GridItemSpan(if (index == 0) lead + 1 else 1) },
             contentType = items.itemContentType { "photo" },
         ) { index ->
-            val photo = items[index]
+            val photo = items.peek(index)
             val cell: @Composable () -> Unit = {
                 if (photo != null) {
                     PhotoCell(
                         photo,
                         host,
-                        playPreview = photo.photoId in playingIds,
-                        onClick = { onPhotoClick(photo) },
+                        // Nothing plays while selecting: the badges are the point then.
+                        playPreview = !selecting && photo.photoId in playingIds,
+                        onClick = { gestures.click { onPhotoClick(photo) } },
+                        selected = if (selecting) photo.photoId in selectionHooks.selection.ids else null,
                     )
                 } else {
                     PlaceholderCell()
@@ -1169,6 +1383,9 @@ private fun TimelinePhotoGrid(
     }
 }
 
+/** How far a selected cell's image shrinks inside its square. */
+private val SELECTED_CELL_INSET = 10.dp
+
 /** Prefers [GRID_THUMB_SIZE]; falls back to the smallest available rung for an asset
  * that's missing it — e.g. a plain-attach rendition, which (per plan step 1.9's own
  * known gap) never gets thumbnails uploaded at all, leaving [PhotoEntity.thumbs] empty. */
@@ -1178,7 +1395,13 @@ internal fun PhotoCell(
     host: String?,
     playPreview: Boolean,
     onClick: () -> Unit,
+    // Null outside selection mode; else whether this photo is selected (badge, shrink).
+    selected: Boolean? = null,
 ) {
+    photo.deviceUri?.let { uri ->
+        DevicePhotoCell(uri, onClick)
+        return
+    }
     val chosen =
         photo.thumbs[GRID_THUMB_SIZE]?.let { GRID_THUMB_SIZE to it }
             ?: photo.thumbs.entries.minByOrNull { it.key }?.let { it.key to it.value }
@@ -1187,13 +1410,19 @@ internal fun PhotoCell(
         // thumbnails existed) must remain reachable, since the detail screen is where
         // "Repair thumbnails" lives. Only the paging placeholder for a not-yet-loaded
         // item stays inert.
-        PlaceholderCell(onClick = onClick)
+        Box {
+            PlaceholderCell(onClick = onClick)
+            if (selected != null) SelectionBadge(selected)
+        }
         return
     }
     val (longestEdge, entry) = chosen
     // The tap handler is on the container, not the image, so it still fires when a
     // preview is playing over the still.
     Box(Modifier.fillMaxWidth().aspectRatio(1f).clickable(onClick = onClick)) {
+        // A selected cell shrinks a little inside its square, so the grid shows the
+        // selection even where the badge is small.
+        val inset = if (selected == true) Modifier.padding(SELECTED_CELL_INSET) else Modifier
         AsyncImage(
             model =
                 EncryptedThumbRef(
@@ -1205,11 +1434,40 @@ internal fun PhotoCell(
                 ),
             contentDescription = null,
             contentScale = ContentScale.Crop,
-            modifier = Modifier.matchParentSize(),
+            modifier = Modifier.matchParentSize().then(inset),
         )
         if (playPreview) {
             photo.previewRef(host)?.let { ref -> VideoPreview(ref, Modifier.matchParentSize(), cover = true) }
         }
+        if (selected != null) SelectionBadge(selected)
+    }
+}
+
+/** A photo still only on this phone, with a badge saying so. */
+@Composable
+private fun DevicePhotoCell(
+    uri: String,
+    onClick: () -> Unit,
+) {
+    Box(Modifier.fillMaxWidth().aspectRatio(1f).background(MaterialTheme.colorScheme.surfaceVariant).clickable(onClick = onClick)) {
+        AsyncImage(
+            model = deviceThumbModel(uri),
+            contentDescription = null,
+            contentScale = ContentScale.Crop,
+            modifier = Modifier.matchParentSize(),
+        )
+        Icon(
+            painterResource(R.drawable.ic_not_uploaded),
+            contentDescription = stringResource(R.string.device_photo_not_uploaded),
+            tint = Color.White,
+            modifier =
+                Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(4.dp)
+                    .background(Color.Black.copy(alpha = 0.5f), CircleShape)
+                    .padding(3.dp)
+                    .size(14.dp),
+        )
     }
 }
 

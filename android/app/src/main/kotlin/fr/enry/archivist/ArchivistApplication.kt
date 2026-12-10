@@ -24,9 +24,12 @@ import fr.enry.archivist.data.local.db.UploadQueueDao
 import fr.enry.archivist.data.local.db.failedRowCutoff
 import fr.enry.archivist.sync.ScanScheduler
 import fr.enry.archivist.sync.UploadScheduler
+import fr.enry.archivist.ui.timeline.DeviceThumbFetcher
+import fr.enry.archivist.ui.timeline.DeviceThumbRef
 import javax.inject.Inject
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
 
@@ -55,6 +58,8 @@ class ArchivistApplication : Application(), Configuration.Provider, SingletonIma
         fun baseOkHttpClient(): OkHttpClient
 
         fun imageLoadMetrics(): ImageLoadMetrics
+
+        fun sharedFilesCache(): fr.enry.archivist.share.SharedFilesCache
     }
 
     @Inject
@@ -76,7 +81,16 @@ class ArchivistApplication : Application(), Configuration.Provider, SingletonIma
             // idempotent), and scan once now for anything missed while not running.
             holders.scanScheduler().arm()
             holders.scanScheduler().scanNow()
+            // The scan above needs the hash secret, so on a cold start it loses the race
+            // with the unlock and finds nothing. Replaces rather than keeps a pending one:
+            // that could be the very run that is about to give up.
+            launch {
+                holders.masterKeyHolder().current.filterNotNull().collect { holders.scanScheduler().scanNow(replace = true) }
+            }
             holders.uploadQueueDao().deleteFailedBefore(failedRowCutoff())
+            // Decrypted originals prepared for a share more than a day ago (android.md
+            // "Sharing originals").
+            holders.sharedFilesCache().sweep()
         }
     }
 
@@ -111,6 +125,9 @@ class ArchivistApplication : Application(), Configuration.Provider, SingletonIma
                 // 0 memory hits, memory cache 0 B). The URL is already the disk cache key;
                 // Coil adds the requested size to it.
                 add(Keyer<EncryptedThumbRef> { ref, _ -> ref.url })
+                // Photos not uploaded yet: thumbnails from the phone's own MediaStore.
+                add(DeviceThumbFetcher.Factory())
+                add(Keyer<DeviceThumbRef> { ref, _ -> ref.uri })
             }
             // Settings > Stats: cache hit rate and time-to-image, on-device only.
             .eventListenerFactory(ImageLoadMetricsListenerFactory(holders.imageLoadMetrics()))

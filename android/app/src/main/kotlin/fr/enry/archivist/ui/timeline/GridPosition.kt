@@ -2,6 +2,9 @@ package fr.enry.archivist.ui.timeline
 
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.runtime.remember
 import androidx.paging.compose.LazyPagingItems
 import fr.enry.archivist.data.local.db.PhotoEntity
@@ -104,6 +107,67 @@ internal fun LazyGridState.requestScrollToFractionalIndex(
     val offset = ((row - wholeRow) * rowHeight).roundToInt()
     requestScrollToItem((wholeRow * columns - lead).coerceAtLeast(0), offset)
 }
+
+/**
+ * Keeps the grid on the photo at its top when the list changes so much under it that the
+ * grid can't find that photo itself. `LazyGridState` keeps its position by the first
+ * visible item's key, but looks the key up only within [gridKeySearchRange] of its old
+ * index; outside that it keeps the old index (or, past the end, goes to the last row).
+ *
+ * Found live after "Show in timeline" (2026-12-06, the user's phone): pages loaded above
+ * the landing pushed its index to 295, and the next restart (a server `PREPEND`'s write)
+ * reloaded 180 photos with it at 42. 42 was outside the search range, so the grid fell to
+ * the end of the new list, December 2017, reported that as where it was, and each
+ * restart after that walked further back.
+ *
+ * Requested from composition, like [PinGridTo], so the change is never drawn at the wrong
+ * place. Off while something else positions the grid on purpose ([enabled]).
+ */
+@Composable
+internal fun KeepGridOnPhoto(
+    gridState: LazyGridState,
+    ids: List<String>,
+    enabled: Boolean,
+) {
+    // The top photo and its offset as last laid out; written after layout, read here.
+    val laidOut = remember(gridState) { arrayOfNulls<Any>(2) }
+    LaunchedEffect(gridState) {
+        snapshotFlow { gridState.layoutInfo.visibleItemsInfo.firstOrNull()?.key to gridState.firstVisibleItemScrollOffset }
+            .collect { (key, offset) ->
+                laidOut[0] = key
+                laidOut[1] = offset
+            }
+    }
+    if (!enabled) return
+    val key = laidOut[0] as? String ?: return
+    val first = Snapshot.withoutReadObservation { gridState.firstVisibleItemIndex }
+    val moved = movedBeyondGridSearch(ids, key, first) ?: return
+    gridState.requestScrollToItem(moved, laidOut[1] as? Int ?: 0)
+}
+
+/** Where [key] now is in [ids], if the grid (at [first]) can't find it there itself;
+ * null when it's still at [first], gone, or within [gridKeySearchRange]. */
+internal fun movedBeyondGridSearch(
+    ids: List<String>,
+    key: String,
+    first: Int,
+): Int? {
+    if (ids.getOrNull(first) == key) return null
+    val now = ids.indexOf(key)
+    if (now < 0 || now in gridKeySearchRange(first)) return null
+    return now
+}
+
+/** The indices `LazyGridState` searches for its first visible item's key after a change:
+ * its "nearest range" (compose-foundation's `LazyLayoutNearestRangeState`, a sliding
+ * window of 90 plus 200 either side). */
+internal fun gridKeySearchRange(first: Int): IntRange {
+    val window = first / GRID_NEAREST_WINDOW * GRID_NEAREST_WINDOW
+    return maxOf(window - GRID_NEAREST_EXTRA, 0) until window + GRID_NEAREST_WINDOW + GRID_NEAREST_EXTRA
+}
+
+private const val GRID_NEAREST_WINDOW = 90
+private const val GRID_NEAREST_EXTRA = 200
 
 /**
  * Holds the grid on [target] from composition: re-requests it whenever the target moves
@@ -215,10 +279,22 @@ internal fun carriedLead(
     columns: Int,
 ): Int? {
     if (prevIds.isEmpty() || ids.isEmpty() || prevColumns != columns) return null
-    // The old first photo, if it's still there (photos were loaded above it), or else the
-    // new first photo in the old list (photos were dropped from the top).
-    val shiftedBy = ids.indexOf(prevIds[0]).takeIf { it >= 0 }?.let { -it } ?: prevIds.indexOf(ids[0]).takeIf { it >= 0 } ?: return null
-    return Math.floorMod(prevLead + shiftedBy, columns)
+    val (before, now) = firstShared(prevIds, ids) ?: return null
+    return Math.floorMod(prevLead + before - now, columns)
+}
+
+/** Where the first photo of [prevIds] that's still in [ids] was, and is. Not just either
+ * list's first photo: a finished upload replaces the top cell's id with the server's. */
+internal fun firstShared(
+    prevIds: List<String>,
+    ids: List<String>,
+): Pair<Int, Int>? {
+    // The first photo is nearly always the one, and costs no map.
+    prevIds.firstOrNull()?.let { first -> ids.indexOf(first).takeIf { it >= 0 } }?.let { return 0 to it }
+    val indexOf = HashMap<String, Int>(ids.size * 2)
+    ids.forEachIndexed { i, id -> indexOf[id] = i }
+    prevIds.forEachIndexed { i, id -> indexOf[id]?.let { return i to it } }
+    return null
 }
 
 /** Remembers the last list's lead for [carriedLead]. Updated from composition, in the same
@@ -231,10 +307,13 @@ internal class LeadTracker {
     fun leadFor(
         ids: List<String>,
         columns: Int,
+        // The grid is resting at the library's newest photo, and stays there: start the
+        // row afresh rather than leave blank cells before it (see [deviceChangeAtTop]).
+        atNewest: Boolean = false,
         fresh: () -> Int,
     ): Int {
         if (ids != this.ids || columns != this.columns) {
-            lead = carriedLead(this.ids, lead, this.columns, ids, columns) ?: fresh()
+            lead = if (atNewest) 0 else carriedLead(this.ids, lead, this.columns, ids, columns) ?: fresh()
             this.ids = ids
             this.columns = columns
         }

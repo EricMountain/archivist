@@ -12,11 +12,15 @@ sealed class ObjectRef {
      * [Thumbnail] on purpose -- see crypto-format.md conformance cases 24-25. */
     data object Preview : ObjectRef()
 
+    /** The photo's note: one per asset, so no qualifier. See crypto-format.md "Notes". */
+    data object Note : ObjectRef()
+
     internal fun encode(): String = when (this) {
         is Rendition -> "r:$renditionId"
         is Thumbnail -> "t:$longestEdge"
         is Exif -> "x"
         is Preview -> "p"
+        is Note -> "n"
     }
 }
 

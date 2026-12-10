@@ -15,6 +15,7 @@ import androidx.compose.animation.slideIn
 import androidx.compose.animation.slideOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -25,6 +26,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -42,6 +44,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -52,9 +56,11 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import fr.enry.archivist.R
 import fr.enry.archivist.ui.search.OverlayEvent
 import fr.enry.archivist.ui.search.OverlayMode
 import fr.enry.archivist.ui.search.PlaceFilter
+import fr.enry.archivist.ui.search.NoteSearchField
 import fr.enry.archivist.ui.search.PlaceSearchField
 import java.text.NumberFormat
 import java.util.Locale
@@ -89,8 +95,9 @@ private fun <T> menuTween(): FiniteAnimationSpec<T> = tween(MENU_ANIMATION_MS)
 /**
  * Timeline place filter step 4: the floating `⋮` menu (states A–C, see
  * [fr.enry.archivist.ui.search.reduceOverlay]). In A it is the 40 dp `⋮` button. In B the
- * button grows into a card anchored top-end: the "Search places" field, unfocused, then
- * the menu entries (Settings). In C the field has focus, the entries fade out (150 ms),
+ * button grows into a card anchored top-end: a row of actions (Share, which enters
+ * selection mode, and the gear for Settings, in the corner `⋮` was in), then the search
+ * fields, unfocused. In C a field has focus, the actions fade out (150 ms),
  * the card widens to the whole top band, and [panel] (the suggestions) shows below the
  * field.
  *
@@ -113,6 +120,7 @@ internal fun MenuPanel(
     onQueryChange: (String) -> Unit,
     panel: @Composable () -> Unit,
     modifier: Modifier = Modifier,
+    notes: NoteFieldState = NoteFieldState(),
 ) {
     // A ↔ B: the button fades out as the card grows out of its spot (top-end, from the
     // button's size), and back. While the card shrinks away, it keeps drawing the mode it
@@ -159,7 +167,7 @@ internal fun MenuPanel(
                     slideOut(menuTween()) { fromButton },
             modifier = Modifier.padding(top = with(density) { card.top.toDp() }, end = with(density) { card.side.toDp() }),
         ) {
-            MenuCard(lastOpen, query, availableWidth, focusRequester, onEvent, onQueryChange, panel)
+            MenuCard(lastOpen, query, availableWidth, focusRequester, onEvent, onQueryChange, panel, notes)
         }
     }
 }
@@ -174,8 +182,12 @@ private fun MenuCard(
     onEvent: (OverlayEvent) -> Unit,
     onQueryChange: (String) -> Unit,
     panel: @Composable () -> Unit,
+    notes: NoteFieldState,
 ) {
     val searching = mode == OverlayMode.SEARCHING
+    // Which field C focuses: the one tapped to get there (the place field from the chip).
+    var notesFocused by remember { mutableStateOf(false) }
+    val noteFocusRequester = remember { FocusRequester() }
     val cardWidth by animateDpAsState(
         targetValue = if (searching) availableWidth else minOf(availableWidth, MENU_CARD_MAX_WIDTH),
         animationSpec = menuTween(),
@@ -185,8 +197,10 @@ private fun MenuCard(
     // Entering C from the chip's body (the field isn't focused then), or from B's field.
     LaunchedEffect(searching) {
         if (searching) {
-            focusRequester.requestFocus()
+            (if (notesFocused) noteFocusRequester else focusRequester).requestFocus()
             keyboard?.show()
+        } else {
+            notesFocused = false
         }
     }
 
@@ -198,42 +212,84 @@ private fun MenuCard(
         modifier = Modifier.width(cardWidth).semantics { traversalIndex = -1f },
     ) {
         Column(Modifier.animateContentSize(menuTween())) {
-            PlaceSearchField(
-                query = query,
-                onQueryChange = onQueryChange,
-                onFocused = { onEvent(OverlayEvent.FieldTapped) },
-                onImeSearch = { onEvent(OverlayEvent.ImeSearch) },
-                focusRequester = focusRequester,
-                modifier = Modifier.fillMaxWidth().padding(8.dp),
-            )
             AnimatedVisibility(
                 visible = !searching,
                 enter = fadeIn(menuTween()) + expandVertically(menuTween()),
                 exit = fadeOut(menuTween()) + shrinkVertically(menuTween()),
             ) {
-                Column {
-                    MenuEntry("Settings") { onEvent(OverlayEvent.SettingsPicked) }
+                Row(
+                    Modifier.fillMaxWidth().padding(top = 4.dp, end = 4.dp, start = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.End),
+                ) {
+                    MenuAction(R.drawable.ic_share, "Share photos", MenuTags.SHARE) { onEvent(OverlayEvent.SharePicked) }
+                    MenuAction(R.drawable.ic_settings, "Settings", MenuTags.SETTINGS) { onEvent(OverlayEvent.SettingsPicked) }
                 }
             }
+            PlaceSearchField(
+                query = query,
+                onQueryChange = onQueryChange,
+                onFocused = {
+                    notesFocused = false
+                    onEvent(OverlayEvent.FieldTapped)
+                },
+                onImeSearch = { onEvent(OverlayEvent.ImeSearch) },
+                focusRequester = focusRequester,
+                modifier = Modifier.fillMaxWidth().padding(start = 8.dp, end = 8.dp, top = 8.dp),
+            )
+            NoteSearchField(
+                query = notes.query,
+                onQueryChange = notes.onQueryChange,
+                onFocused = {
+                    notesFocused = true
+                    onEvent(OverlayEvent.FieldTapped)
+                },
+                onImeSearch = { onEvent(OverlayEvent.ImeSearch) },
+                focusRequester = noteFocusRequester,
+                status = notes.status,
+                modifier = Modifier.fillMaxWidth().padding(8.dp),
+            )
             if (searching) panel()
         }
     }
 }
 
+/** The "Search notes" field's inputs (notes plan N4): its text, where keystrokes go,
+ * and the line under it ([fr.enry.archivist.ui.search.noteStatusLine]). */
+internal data class NoteFieldState(
+    val query: String = "",
+    val onQueryChange: (String) -> Unit = {},
+    val status: String? = null,
+)
+
+/** Test tags for the card's actions. */
+object MenuTags {
+    const val SHARE = "menu-share"
+    const val SETTINGS = "menu-settings"
+}
+
+/** One of B's actions: a [MENU_BUTTON_SIZE] round button with an icon, like `⋮` itself. */
 @Composable
-private fun MenuEntry(
+private fun MenuAction(
+    icon: Int,
     label: String,
+    tag: String,
     onClick: () -> Unit,
 ) {
-    Text(
-        label,
-        style = MaterialTheme.typography.bodyLarge,
-        modifier =
-            Modifier
-                .fillMaxWidth()
-                .clickable(role = Role.Button, onClick = onClick)
-                .padding(horizontal = 20.dp, vertical = 14.dp),
-    )
+    Box(
+        Modifier
+            .size(MENU_BUTTON_SIZE)
+            .clip(CircleShape)
+            .clickable(role = Role.Button, onClickLabel = label, onClick = onClick)
+            .testTag(tag),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            painterResource(icon),
+            contentDescription = label,
+            tint = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.size(22.dp),
+        )
+    }
 }
 
 /**
@@ -246,11 +302,19 @@ internal fun chipLabel(
     locale: Locale = Locale.getDefault(),
 ): String {
     val format = NumberFormat.getIntegerInstance(locale)
-    return when (filter.places.size) {
-        0 -> "${filter.query} · no places"
-        1 -> "${filter.places.single().name} · ${format.format(filter.photoCount)}"
-        else -> "${filter.query} · ${format.format(filter.places.size)} places · ${format.format(filter.photoCount)}"
-    }
+    val n = format.format(filter.photoCount)
+    val places = filter.places.size
+    val notes = filter.notes
+    // A note search (notes plan N4): alone, "notes: harb · 3"; narrowed by places, the
+    // places' label then the notes', with no count (it would only be an upper bound).
+    if (notes != null && notes.scope == null) return "notes: ${notes.query} · $n"
+    val placeLabel =
+        when (places) {
+            0 -> "${filter.query} · no places"
+            1 -> if (notes != null) filter.places.single().name else "${filter.places.single().name} · $n"
+            else -> if (notes != null) "${filter.query} · ${format.format(places)} places" else "${filter.query} · ${format.format(places)} places · $n"
+        }
+    return if (notes != null) "$placeLabel · notes: ${notes.query}" else placeLabel
 }
 
 /**

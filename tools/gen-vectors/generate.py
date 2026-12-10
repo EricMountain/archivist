@@ -29,6 +29,8 @@ from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
 import argon2.low_level as argon2_low_level
 
+from notes import add_note_cases
+
 streaming_aead.register()
 
 OUT_DIR = Path(__file__).resolve().parent.parent.parent / "testdata" / "vectors"
@@ -752,6 +754,9 @@ def main() -> None:
         "expect": "fail",
         "note": "cipher is case 24's, unmodified; aad names it as a 256px thumbnail",
     })
+
+    # -- Notes (26-28): see notes.py, which can also append them on its own. --------
+    add_note_cases(vs.write, vs.add)
 
     vs.save_manifest()
     print(f"wrote {len(vs.entries)} cases to {vs.out_dir}")

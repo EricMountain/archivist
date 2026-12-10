@@ -1,0 +1,105 @@
+name: Android Auto-Release
+
+# Plan step 3.20 (docs/plans/03-automated-updates.md). Weekly: if android/ changed
+# since the last android-v* release, run the full Android suite on that exact commit,
+# then release it as the next patch version to the Play internal track, with its
+# immutable GitHub Release and tag (android-release.yml, step 3.19). Who wrote the
+# changes (a human, Dependabot, or both) doesn't matter (D2).
+#
+# Opt-in: nothing runs unless the repository variable AUTO_RELEASE_ANDROID is 'true',
+# so a fork stays inert. Set it to 'false' to pause.
+
+on:
+  # Sunday morning, after Saturday's Dependabot PRs have had time to merge. Off the
+  # hour on purpose: GitHub delays, and under load drops, scheduled runs at the top of
+  # the hour, and the first Sunday's 06:00 run never started. A dropped run is
+  # silent; dispatch by hand if a week's release is missing.
+  schedule:
+    - cron: "37 5 * * 0"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    # Only ever from main: a dispatch from another branch would release that branch.
+    if: vars.AUTO_RELEASE_ANDROID == 'true' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      go: ${{ steps.plan.outputs.go }}
+      sha: ${{ steps.plan.outputs.sha }}
+      version: ${{ steps.plan.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - id: plan
+        run: |
+          # Highest release by semver, not lexically (0.3.16 > 0.3.9).
+          last=$(git tag --list 'android-v*' --sort=-v:refname | grep -xE 'android-v[0-9]+\.[0-9]+\.[0-9]+' | head -n 1 || true)
+          if [ -z "$last" ]; then
+            echo "::error::No android-vX.Y.Z tag found; release the first version by hand."
+            exit 1
+          fi
+          # Every later job uses this SHA, never a fresh main.
+          sha=$(git rev-parse HEAD)
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          if git diff --quiet "$last" "$sha" -- android/; then
+            echo "::notice::No Android changes since $last; nothing to release."
+            echo "go=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          v=${last#android-v}
+          version="${v%.*}.$(( ${v##*.} + 1 ))"
+          echo "Releasing $version ($sha); last release $last."
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "go=true" >> "$GITHUB_OUTPUT"
+
+  # The full suite on the exact commit being released.
+  ci:
+    needs: plan
+    if: needs.plan.outputs.go == 'true'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/android-ci.yml
+    with:
+      ref: ${{ needs.plan.outputs.sha }}
+
+  # Publishes to Play, then creates the GitHub Release, and with it the tag.
+  release:
+    needs: [plan, ci]
+    if: needs.plan.outputs.go == 'true'
+    permissions:
+      contents: write
+    uses: ./.github/workflows/android-release.yml
+    with:
+      version: ${{ needs.plan.outputs.version }}
+      ref: ${{ needs.plan.outputs.sha }}
+    # Without this, the called workflow's `environment: play` job sees every Play
+    # secret as empty (the first weekly release failed exactly so). The secrets live
+    # only in the `play` environment, and the repository has no secrets of its own to
+    # leak, so inheriting hands the callee nothing the environment doesn't.
+    secrets: inherit # zizmor: ignore[secrets-inherit]
+
+  # Step 3.22: nobody is watching a scheduled run, so a failure opens an issue (or
+  # comments on the open one). "No Android changes" is a success and opens nothing.
+  report-failure:
+    needs: [plan, ci, release]
+    if: failure()
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: .github/scripts/report-failure.sh

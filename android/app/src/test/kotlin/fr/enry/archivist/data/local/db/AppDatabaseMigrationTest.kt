@@ -102,7 +102,7 @@ class AppDatabaseMigrationTest {
             }
 
             // Opening validates against the current version, so the chain runs on to it.
-            val db = open(MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9)
+            val db = open(MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11)
             try {
                 // The cache is emptied so the mediator's cold-start refresh re-fetches
                 // every row with its place (see MIGRATION_6_7's doc).
@@ -148,7 +148,7 @@ class AppDatabaseMigrationTest {
                 execSQL("INSERT INTO timeline_histogram (id, days, total, etag) VALUES (0, '{}', 0, '\"tl-1\"')")
             }
 
-            val db = open(MIGRATION_7_8, MIGRATION_8_9)
+            val db = open(MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11)
             try {
                 assertEquals("Kyoto", db.photoDao().getByPhotoId("p1")?.placeName)
                 assertEquals("\"tl-1\"", db.histogramDao().get()?.etag)
@@ -172,7 +172,7 @@ class AppDatabaseMigrationTest {
                 execSQL("INSERT INTO place_vocabulary (id, body, etag) VALUES (0, '{}', '\"pl-1\"')")
             }
 
-            val db = open(MIGRATION_8_9)
+            val db = open(MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11)
             try {
                 assertEquals("Kyoto", db.photoDao().getByPhotoId("p1")?.placeName)
                 assertEquals(mapOf("2026-07-14" to 1), db.histogramDao().get()?.days)
@@ -205,6 +205,54 @@ class AppDatabaseMigrationTest {
                     )
                 dao.upsertRows(listOf(row))
                 assertEquals(listOf(row), dao.rowsOf("REGION#JP.22"))
+            } finally {
+                db.close()
+            }
+        }
+
+    @Test
+    fun `9 to 10 adds an empty device_photos and keeps the cache and the queue`() =
+        runTest {
+            createAt(9) {
+                execSQL(
+                    "INSERT INTO photos (photoId, takenAt, tzOffsetMin, mime, width, height, status, thumbs, encDek, encKeyId, preview, placeCc, placeName, placeKey) " +
+                        "VALUES ('p1', '2026-07-14T03:00:00.000Z', 540, 'image/jpeg', 1, 1, 'READY', '{}', 'd', 'k', NULL, 'JP', 'Kyoto', '1857910')",
+                )
+                execSQL(
+                    "INSERT INTO upload_queue (localUri, displayName, folderUri, state, attempts, createdAt, updatedAt) " +
+                        "VALUES ('content://x/1', 'a.jpg', 'f', 'DONE', 0, 't', 't')",
+                )
+            }
+
+            val db = open(MIGRATION_9_10, MIGRATION_10_11)
+            try {
+                assertEquals("Kyoto", db.photoDao().getByPhotoId("p1")?.placeName)
+                assertEquals(1L, db.count("upload_queue"))
+                assertEquals(0L, db.count("device_photos"))
+            } finally {
+                db.close()
+            }
+        }
+
+    @Test
+    fun `10 to 11 adds empty note tables and keeps the cache`() =
+        runTest {
+            createAt(10) {
+                execSQL(
+                    "INSERT INTO photos (photoId, takenAt, tzOffsetMin, mime, width, height, status, thumbs, encDek, encKeyId, preview, placeCc, placeName, placeKey) " +
+                        "VALUES ('p1', '2026-07-14T03:00:00.000Z', 540, 'image/jpeg', 1, 1, 'READY', '{}', 'd', 'k', NULL, 'JP', 'Kyoto', '1857910')",
+                )
+            }
+
+            val db = open(MIGRATION_10_11)
+            try {
+                assertEquals("Kyoto", db.photoDao().getByPhotoId("p1")?.placeName)
+                assertEquals(0L, db.count("note_rows"))
+                assertEquals(null, db.noteDao().etag())
+                val row = NoteRowEntity("p1", "2026-07-14T03:00:00.000Z", 540, "enc", "iv", "d", "k")
+                db.noteDao().replaceAll(listOf(row), "\"nt-1\"")
+                assertEquals(listOf(row), db.noteDao().rows())
+                assertEquals("\"nt-1\"", db.noteDao().etag())
             } finally {
                 db.close()
             }

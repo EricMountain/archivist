@@ -55,6 +55,10 @@ wherever the two describe bytes.**
   and submits only the result: country, region and town, as `#META.place` plus `COUNTRY`/
   `REGION`/`PLACE` facets. Precise coordinates go into the encrypted EXIF blob and nowhere
   else. No coordinate is ever sent to a geocoding service. See "Location".
+* **Notes are encrypted, and searched on the device.** A photo's free-text note is
+  encrypted with the asset's DEK, like the EXIF blob. Search downloads the owner's notes
+  (`O#<ownerId>#NOTES`), decrypts and matches them on the device, the way place search
+  already matches place names. The server never reads a note. See "Notes".
 * **A random master key, wrapped separately per enrolled device, plus a mandatory
   recovery code.** Every route to the master key is a wrapping, and at least two must
   exist at all times. Enrolment is not complete until the recovery code is confirmed.
@@ -93,6 +97,8 @@ wherever the two describe bytes.**
 | 15 | Live photos per local day, by owner (scrollbar density) | `O#<ownerId>#HIST`, `Query` on PK |
 | 16 | The owner's distinct places with live counts (place search vocabulary) | `O#<ownerId>#PLACES`, `Query` on PK |
 | 4c | List photos in a country / region / town, by owner | `facet_gsi`, `F#COUNTRY#…` / `F#REGION#…` / `F#PLACE#…` |
+| 17 | The owner's notes, one per live noted photo (note search) | `O#<ownerId>#NOTES`, `Query` on PK |
+| 1e | Several photos by `photoId`, timeline-shaped (note search results) | Base table, `BatchGetItem` on `#META` |
 
 Queries 4 and 5 collapse into one index: "contains a dog" and "shot on a Canon R5"
 are both *facets* — a `(type, value)` pair attached to a photo. One index, one code
@@ -288,6 +294,9 @@ place        { cc, region: {id, name},   # approximate location, plaintext. Abse
                locality: {id, name},     # GPS, location stripped, or nowhere near a
                src }                     # named place. region and locality optional;
                                          # a locality can lack a region. See "Location"
+noteEnc      <b64>                       # the owner's note, encrypted with this asset's
+noteIv       <b64>                       # DEK. All three absent if there's no note.
+noteRev      3                           # bumped by every note write. See "Notes"
 groupSrc     stem | manual               # how the renditions came to be grouped
 status       ready | processing | failed # orthogonal to deletion
 deletedAt    (absent unless trashed)     # UTC; presence is the trash flag
@@ -625,6 +634,154 @@ cancelled this way does not fall through to the "stem already claimed, attach in
 path. Sharding the counters would remove the contention rather than retry through it;
 it isn't needed at one owner's upload rate.
 
+## Notes (query 17)
+
+A note is free text the owner attaches to a photo: "Mum's 70th, the restaurant by the
+harbour". One per asset, not per rendition, up to 2,000 characters, editable from any
+client, and searchable the way places are: part of a word, case- and
+accent-insensitive. "harb" finds it, and so does "70TH".
+
+### Notes are encrypted
+
+Location was weighed and made plaintext (see "Encrypted EXIF") because the server needs
+something to query: `facet_gsi` holds the place ids, and the timeline shows the town.
+Notes fail both tests:
+
+* **They aren't derived, query-shaped metadata.** They are the one piece of free text
+  the owner writes, and it can hold anything: names, health, an address, "the week
+  before the diagnosis". The perimeter keeps in the clear only what a query needs.
+* **No query needs them in the clear.** Substring matching can't use an index key
+  either way. Place search already downloads its vocabulary and matches on the device,
+  and note search does the same. Nothing about the search gets worse for the text being
+  ciphertext on the server.
+
+What encrypting costs: the server can validate a note's size and nothing else; a future
+server-side full-text index (see "Known limitations") could not include notes; and a
+client needs the master key to read or write one, which every uploading client already
+has.
+
+What the server still sees: which photos have a note, when each was last written, and
+its length, rounded up to 32 bytes.
+
+**The bytes.** AES-256-GCM, whole-object, under the asset's DEK, with object ref `n`
+in the associated data and a fresh random IV on every write. The plaintext is the note
+as UTF-8 in NFC, padded to a multiple of 32 bytes. `crypto-format.md` has the exact
+format.
+
+**Why the asset's DEK, and not an owner-wide notes key.** It reuses everything: one key
+per asset, no new key type to wrap, rotate or recover. Rotation still re-wraps `encDek`
+and nothing else, and the note's ciphertext never changes. The AAD binds the `photoId`,
+so a note copied onto another photo fails to decrypt instead of showing up there. The
+cost is one AES-KW unwrap per noted photo when the client rebuilds its search copy.
+That's microseconds each, and it happens only when the notes have changed.
+
+### Where notes live
+
+Two copies, always written in the same transaction:
+
+* **`#META.noteEnc` / `noteIv` / `noteRev`**, the source of truth. `GET /photos/{photoId}`
+  returns it with the rest of `meta`, so the detail screen makes no extra read. Not
+  projected into either GSI: the grid never shows notes, and every timeline page would
+  carry them.
+* **`O#<ownerId>#NOTES`**, the search copy:
+
+| sk | Attributes | Meaning |
+| --- | --- | --- |
+| `#META` | `version`, `total` | Changes so far, and live noted photos |
+| `N#<photoId>` | `noteEnc`, `noteIv`, `encDek`, `encKeyId`, `takenAt`, `tzOffsetMin` | One live photo's note |
+
+Unlike `#PLACES`, this partition has one row per photo rather than per distinct value,
+and no counters: an `N#` row exists exactly when the photo is live and has a note.
+`encDek` comes with the row so the client can decrypt without reading `#META`.
+`takenAt` lets it order the matches, and bound them to a date range, before it fetches
+any photo.
+
+**Why a separate partition.** Same reason as `#PLACES`: matching part of a word means
+the client needs every note, and finding them by walking `timeline_gsi` reads every
+photo in the library. A row is about 300 bytes. Five thousand notes come to 1.5 MB,
+downloaded only when `version` has moved.
+
+### Keeping it in step
+
+The same model as the histogram and `#PLACES`: the transactions that already move an
+asset between live and trashed also maintain its `N#` row, so the two can't disagree.
+
+| Operation | `#META` | `#NOTES` |
+| --- | --- | --- |
+| `PUT /photos/{photoId}/note`, live asset | set or remove the note, `noteRev + 1` | put or delete `N#`; `version + 1`; `total` ± 1 on add or remove |
+| `PUT /photos/{photoId}/note`, trashed asset | set or remove the note, `noteRev + 1` | nothing |
+| Trash (asset with a note) | | delete `N#`; `version + 1`, `total - 1` |
+| Restore (asset with a note) | | put `N#` from `#META`; `version + 1`, `total + 1` |
+| `PATCH /photos/{photoId}` (`takenAt`), live asset | | update `N#.takenAt`/`tzOffsetMin`; `version + 1` |
+| Master key rotation re-wraps `encDek` | | update `N#.encDek`/`encKeyId`, like the facet items' copies; `version + 1` |
+| Purge | | nothing: the row went at trash |
+| Account deletion | | delete the partition |
+
+**Edits are checked, not last-writer-wins.** The note write is conditioned on
+`noteRev` being what the client read (absent, for a first note) and on the trash state
+it read. Two devices editing the same note: the second gets a `409` and re-reads,
+instead of erasing a paragraph without anyone noticing. Notes are the only text the
+owner writes here, which is why they get the check when `takenAt` corrections don't.
+
+The `#NOTES` `#META` row is a contended counter row like `HIST`'s, with the same
+`TRANSACTION_CONFLICT` retry (see "Counter rows are contended items").
+
+No backfill is needed, since no notes exist before the feature. A
+`tools/backfill-notes.mjs` that rebuilds the partition from the live assets'
+`#META` would still give the same no-drift check that `backfill-places` gives.
+
+### Searching
+
+1. **Sync.** `GET /notes` returns the partition, paginated, with `ETag: "nt-<version>"`.
+   A 304 on the first page means nothing changed. The client caches the rows as
+   returned (ciphertext), and keeps the decrypted, folded text **in memory only**,
+   rebuilt from the cached rows while the master key is unlocked and dropped when it is
+   cleared. No decrypted note is written to disk.
+2. **Match.** Fold the query and every note the way place search does (NFKD, strip
+   accents, lowercase). Split the query on whitespace. A note matches if it contains
+   every token as a substring. One word behaves exactly like place search, and "beach
+   mum" finds "Mum at the beach".
+3. **Show.** The matches are `photoId`s, ordered by the rows' `takenAt`. The grid fetches
+   them as it scrolls, 100 at a time, with `POST /photos/batch` (one `BatchGetItem` on
+   `#META`, returning the same item shape as `GET /photos`). Nothing is fetched ahead of
+   the scroll, as in the place filter.
+
+**Why `N#` rows don't carry thumbnails**, as facet items do. A facet query returns
+results straight from the index, so its items must paint a grid on their own. Note
+search has the full list of matches before any read, so a batch read per 100 photos is
+enough, and it keeps the partition small. It also leaves thumbnail repair, rotation and
+byte replacement one fewer copy to update.
+
+**In the app**, notes have their own search field, "Search notes", under "Search
+places" (the owner's choice, 2026-12-06, replacing a first build where both shared one
+field and note matches were one more ticked entry among the places). With both filled,
+**both apply**: the photos with a matching note that are also in a selected place. The
+places narrow the note matches on the device, from the place each `POST /photos/batch`
+item carries (a photo is in a place if any of its `COUNTRY`/`REGION`/`PLACE` facet
+values is), so the server needs no new query. The overlay details are in `android.md`.
+
+### Endpoints (see `api.md`)
+
+| Method & path | Body / response |
+| --- | --- |
+| `PUT /photos/{photoId}/note` | `{note: {enc, iv} \| null, ifRev}`; `ifRev` is the `noteRev` read (0 if none). Responds `{noteRev}`. `409` on a stale `ifRev` or a trash-state change; `409 TRANSACTION_CONFLICT` to resend as is. `enc` must decode to 16 + 32k bytes, at most 8,048 (2,000 characters, worst case, padded, plus the tag); `iv` to 12. |
+| `GET /notes` | `{notes: [{photoId, takenAt, tzOffsetMin, enc, iv, encDek, encKeyId}], total, version, next?}`. `ETag`/`If-None-Match`. |
+| `POST /photos/batch` | `{photoIds}` (up to 100) → `{items, missing}`. Items are live photos in `GET /photos`' item shape. Unknown and trashed ids go in `missing`, so a stale local match drops out quietly. |
+
+`POST /uploads` takes no note in v1. Note editing is a detail-screen action. An import
+tool carrying descriptions (a Takeout export's `description`) writes them with a `PUT`
+after the upload.
+
+### What note search can't do
+
+* **It isn't word-aware.** "cat" finds "category", the same as place search. Tokens are
+  substrings, and they're ANDed.
+* **No ranking.** Matches come in timeline order.
+* **Another device's edit shows up at the next revalidation**, not live.
+* **The server can't search notes**, for this client or for a third party using the API.
+* **Any change re-downloads every note.** Fine at thousands of notes. A `?since=` delta
+  would need tombstones; see "Open questions".
+
 ## facet_gsi (queries 4, 5)
 
 | | Attribute | Value |
@@ -815,6 +972,10 @@ distinction matters more than it looks:
 * `encKeyId` as a resume cursor stops being a nicety and becomes the mechanism. A
   restarted sweep queries for photos still on the old version and continues.
 * Two clients could start one. That's what `masterKeyVerSeq` below is for.
+
+The same write updates the copies of `encDek` outside `#META`: each facet item's, and the
+photo's `N#` note search row (see "Notes"). They are ciphertext too, so this is still
+re-wrapping, never re-encrypting.
 
 Rotating a *data* key is the expensive one, but there's no routine reason to.
 
@@ -1735,6 +1896,9 @@ UPDATE #META  SET timelinePk = O#<owner>#TRASH,
 UPDATE F#…     REMOVE facetPk, facetSk        # one write per facet item
 ```
 
+A note stays on `#META` and its `N#` search row is deleted, in the same transaction, so a
+trashed photo never matches a note search (see "Notes").
+
 Restore is the exact inverse, recomputing `timelineSk` from the still-present `takenAt`.
 Both directions cost one write per facet item — the same order as the `takenAt`
 correction already described, bounded to one partition, and rare.
@@ -2344,3 +2508,19 @@ see "Manually correcting `takenAt`" above, which is exactly this.
      instance publishes its first pack set, so `modify_media.py location --all` redoes
      the whole located library. That is intended, but it rewrites every located photo's
      facets in one run.
+
+8. **Notes: follow-ups (open, 2026-12-05).** Built from `docs/plans/notes.md`:
+   * (a) **Plaintext or encrypted. Resolved 2026-12-06: encrypted**, as designed (the
+     owner asked for the design to be built as written). Plaintext would have let the
+     server validate their contents and include them in any later server-side search,
+     but it puts the owner's only free text outside the perimeter, and no query needs
+     it.
+   * (b) **Delta sync.** `GET /notes` re-sends everything when anything changes. If
+     a library ever holds tens of thousands of notes, add `?since=<version>`, with
+     `N#` rows deleted on trash kept as tombstones.
+   * (c) **Notes at upload.** An import tool's descriptions could go in `POST /uploads`
+     rather than a `PUT` afterwards. Worth it only if an import tool that carries them
+     is written.
+
+   Done with the implementation: the endpoints are in `api.md`; `docs/play/` (both
+   privacy policies and the Data Safety form) and `crypto-status.md` cover notes.

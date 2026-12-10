@@ -6,9 +6,15 @@ import androidx.paging.PagingData
 import androidx.paging.cachedIn
 import dagger.hilt.android.lifecycle.HiltViewModel
 import fr.enry.archivist.data.local.InstanceStore
+import fr.enry.archivist.data.local.db.DevicePhotoEntity
 import fr.enry.archivist.data.local.db.PhotoEntity
 import fr.enry.archivist.data.local.db.TimelineKey
+import fr.enry.archivist.data.local.db.isDevicePhotoId
+import fr.enry.archivist.data.local.db.localDate
+import fr.enry.archivist.data.local.db.toPhotoEntity
+import fr.enry.archivist.data.repo.DevicePhotoRepository
 import fr.enry.archivist.data.repo.FacetStreamSpec
+import fr.enry.archivist.data.repo.JumpOutcome
 import fr.enry.archivist.data.repo.MasterKeyHolder
 import fr.enry.archivist.data.repo.PhotoRepository
 import fr.enry.archivist.data.repo.PlaceFilterRepository
@@ -33,6 +39,7 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
@@ -59,6 +66,25 @@ private const val STARTUP_RESEED_WAIT_MS = 4000L
  * filter (timeline place filter F6). A proposal, to be tuned on the device in step 4. */
 internal const val FILTER_DEBOUNCE_MS = 350L
 
+/** The least time between two refreshes of the not-yet-uploaded photos. */
+private const val DEVICE_REFRESH_PACE_MS = 1000L
+
+/** The server's counts plus photos it doesn't have yet. */
+internal fun TimelineHistogram.including(pending: List<DevicePhotoEntity>): TimelineHistogram {
+    if (pending.isEmpty()) return this
+    val extra = pending.groupingBy { it.toPhotoEntity().localDate().toString() }.eachCount()
+    return TimelineHistogram(days + extra.mapValues { (day, n) -> n + (days[day] ?: 0) }, total + pending.size)
+}
+
+/** [pending] is newest first. */
+internal fun TimelineBounds.including(pending: List<DevicePhotoEntity>): TimelineBounds {
+    if (pending.isEmpty()) return this
+    return TimelineBounds(
+        oldest = minOf(oldest, Instant.parse(pending.last().takenAt)),
+        newest = maxOf(newest, Instant.parse(pending.first().takenAt)),
+    )
+}
+
 /** Which grid a jump belongs to: the unfiltered timeline, or the place filter's. */
 internal enum class TimelineMode { UNFILTERED, FILTERED }
 
@@ -67,12 +93,15 @@ internal enum class TimelineMode { UNFILTERED, FILTERED }
  * its first photo), and [scrub] whether it was a mid-drag scrub — whose placement
  * `TimelineScrollbar` handles itself — rather than a release or programmatic jump.
  * [mode] says which grid it is for: a filtered landing must never move the unfiltered
- * grid, which keeps its position for when the filter is cleared (F10). */
+ * grid, which keeps its position for when the filter is cleared (F10). [focus], when set,
+ * is the one photo the jump is for ("Show in timeline"): the grid holds on it rather than
+ * on the day's first photo, once it's in the list. */
 internal data class JumpLanding(
     val landing: TimelineKey?,
     val position: RailPosition,
     val scrub: Boolean,
     val mode: TimelineMode = TimelineMode.UNFILTERED,
+    val focus: TimelineKey? = null,
 )
 
 /**
@@ -111,6 +140,7 @@ class TimelineViewModel
         masterKeyHolder: MasterKeyHolder,
         instanceStore: InstanceStore,
         uploadEvents: UploadEvents,
+        private val devicePhotoRepository: DevicePhotoRepository,
     ) : ViewModel() {
         val locked: StateFlow<Boolean> =
             masterKeyHolder.current
@@ -124,6 +154,33 @@ class TimelineViewModel
             instanceStore.current
                 .map { it?.host }
                 .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+
+        private val _photoSelection = MutableStateFlow(PhotoSelection())
+
+        /** Photos selected for sharing (android.md "Sharing originals"). Lives here so it
+         * survives rotation and the filter's paging; like the filter, not the process. */
+        val photoSelection: StateFlow<PhotoSelection> = _photoSelection.asStateFlow()
+
+        /** Share picked in the `⋮` menu: selection mode, with nothing selected yet. */
+        fun startSelecting() {
+            _photoSelection.value = startSelection()
+        }
+
+        fun toggleSelected(photoId: String) {
+            if (!isDevicePhotoId(photoId)) _photoSelection.update { it.toggle(photoId) }
+        }
+
+        /** A long-press drag: [base] is the selection when the press began. */
+        fun sweepSelected(
+            base: Set<String>,
+            swept: List<String>,
+        ) {
+            _photoSelection.value = sweepSelection(base, swept)
+        }
+
+        fun clearSelection() {
+            _photoSelection.value = PhotoSelection()
+        }
 
         /**
          * Bumped by a completed jump, which rebuilds the `Pager` rather than letting the
@@ -178,13 +235,21 @@ class TimelineViewModel
          * keeps failing; [TimelineScrollbar] falls back to hiding/disabling fast-scroll
          * in that case rather than blocking the grid on it. */
         private val _bounds = MutableStateFlow<TimelineBounds?>(null)
-        val bounds: StateFlow<TimelineBounds?> = _bounds.asStateFlow()
+
+        /** Photos not uploaded yet, newest first: the rail counts them too. */
+        private val pendingPhotos: StateFlow<List<DevicePhotoEntity>> =
+            devicePhotoRepository.pending().stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+        val bounds: StateFlow<TimelineBounds?> =
+            combine(_bounds, pendingPhotos) { bounds, pending -> bounds?.including(pending) }
+                .stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
         /** Photos per local day, from Room — so the scrollbar is density-weighted the
          * instant a long press opens it, not after a round trip. Kept fresh by
          * [refreshBounds], which revalidates it alongside the range. */
         val histogram: StateFlow<TimelineHistogram?> =
-            photoRepository.histogram().stateIn(viewModelScope, SharingStarted.Eagerly, null)
+            combine(photoRepository.histogram(), pendingPhotos) { histogram, pending -> histogram?.including(pending) }
+                .stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
         /** Emitted once a jump's new window is committed to Room, carrying the landing
          * key the grid should hold on — see `TimelineScreen`'s own doc for why this needs
@@ -228,6 +293,10 @@ class TimelineViewModel
          * present"). Usually free: the scrubs have already loaded this window, so the
          * repository answers from Room.
          */
+        /** The photo in the middle of the unfiltered grid, after each layout — see
+         * [fr.enry.archivist.data.repo.TimelineJumpCoordinator.viewportKey]. */
+        internal fun onViewport(key: TimelineKey) = photoRepository.reportViewport(key)
+
         internal fun onJumpCommitted(position: RailPosition) {
             // Decided at the release, not when the launched jump runs: a filtered rail's
             // release that runs after the filter was cleared must not move the unfiltered
@@ -242,22 +311,41 @@ class TimelineViewModel
             }
         }
 
-        /** Failures are swallowed the same way every other network path on this screen
-         * does: the cache keeps serving whatever it already had, and the grid doesn't
-         * move. */
+        /**
+         * "Show in timeline" on a photo opened from a search (place or note filter): moves
+         * the unfiltered grid to [photo] itself ([PhotoRepository.jumpToPhoto]) and holds it
+         * there. Doesn't touch the filter: the caller clears it once this returns true, so
+         * the filtered grid stays up until the unfiltered one is in place. False if the
+         * jump failed (offline, and the photo isn't cached): the grid hasn't moved.
+         */
+        suspend fun showInTimeline(photo: PhotoEntity): Boolean {
+            val key = TimelineKey(photo.takenAt, photo.photoId)
+            return applyJump(RailPosition(photo.localDate()), scrub = false, focus = key) { photoRepository.jumpToPhoto(key) }
+        }
+
         private suspend fun applyJump(
             day: LocalDate?,
             scrub: Boolean,
             position: RailPosition = RailPosition(day),
-        ) = jumpLock.withLock {
+        ): Boolean = applyJump(position, scrub) { photoRepository.jumpTo(day, scrub) }
+
+        /** Failures are swallowed the same way every other network path on this screen
+         * does: the cache keeps serving whatever it already had, and the grid doesn't
+         * move. True if it landed. */
+        private suspend fun applyJump(
+            position: RailPosition,
+            scrub: Boolean,
+            focus: TimelineKey? = null,
+            jump: suspend () -> JumpOutcome?,
+        ): Boolean = jumpLock.withLock {
             val outcome =
                 try {
-                    photoRepository.jumpTo(day, scrub)
+                    jump()
                 } catch (e: IOException) {
                     null
                 } catch (e: HttpException) {
                     null
-                } ?: return@withLock
+                } ?: return@withLock false
 
             // Rebuilt only when the landing actually differs from what's already live —
             // skipped entirely for a release that lands exactly where the last scrub
@@ -277,7 +365,8 @@ class TimelineViewModel
                 livePagerKey = outcome.landing
                 pagerGeneration.update { PagerSeed(it.generation + 1, outcome.landing) }
             }
-            _jumpCompleted.emit(JumpLanding(outcome.landing, position, scrub, TimelineMode.UNFILTERED))
+            _jumpCompleted.emit(JumpLanding(outcome.landing, position, scrub, TimelineMode.UNFILTERED, focus))
+            true
         }
 
         // ---- Place filter mode (timeline place filter step 3) ----
@@ -422,6 +511,16 @@ class TimelineViewModel
             _jumpCompleted.emit(JumpLanding(landing, position, scrub, TimelineMode.FILTERED))
         }
 
+        private suspend fun syncFinishedUploads() {
+            try {
+                photoRepository.syncFinishedUploads()
+            } catch (e: IOException) {
+                // offline -- the next finished upload, or app start, tries again.
+            } catch (e: HttpException) {
+                // server error -- same as above.
+            }
+        }
+
         private fun refreshBounds() {
             viewModelScope.launch {
                 try {
@@ -475,12 +574,23 @@ class TimelineViewModel
                 }
                 if (photoRepository.hasCachedPhotos()) applyJump(null, scrub = false)
                 startupSettled.value = true
+                // Uploads that finished with nobody here to see it.
+                syncFinishedUploads()
             }
+            // Photos on the phone and not archived yet. Never awaited by anything above: the
+            // grid draws what Room has, and new rows reach it by invalidation. Conflated and
+            // paced, since a long import changes the queue several times a second.
+            devicePhotoRepository.changes()
+                .conflate()
+                .onEach {
+                    devicePhotoRepository.refresh()
+                    delay(DEVICE_REFRESH_PACE_MS)
+                }.launchIn(viewModelScope)
             // See UploadEvents' own doc for why the timeline needs this at all (unlike
             // the queue screen, which observes `upload_queue` directly): the upload
             // pipeline never writes to the `photos` table itself, so nothing else here
             // would ever notice a finished upload. PhotoRepository.refreshLatest's own
-            // doc covers why this calls that -- a plain Room upsert -- rather than
+            // doc covers why this ends up there (through syncFinishedUploads) -- a plain Room upsert -- rather than
             // `LazyPagingItems.refresh()`, which used to visibly reset scroll position
             // to the top on every upload. IOException/HttpException are swallowed: a
             // transient failure here just means this particular top-up is stale: the
@@ -488,13 +598,7 @@ class TimelineViewModel
             // TimelineRemoteMediator's own offline-first behaviour.
             uploadEvents.completed
                 .onEach {
-                    try {
-                        photoRepository.refreshLatest()
-                    } catch (e: IOException) {
-                        // offline -- see doc above.
-                    } catch (e: HttpException) {
-                        // server error -- see doc above.
-                    }
+                    syncFinishedUploads()
                     // The newest end of the range may just have moved -- best-effort,
                     // same swallow-and-retry-next-time reasoning as refreshBounds itself.
                     refreshBounds()

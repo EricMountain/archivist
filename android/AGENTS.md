@@ -178,6 +178,17 @@ same bounded real-time poll as `EnrolmentRepositoryTest`'s `awaitState` helper (
 `advanceUntilIdle()` + a short real `Thread.sleep` until the expected state appears or a
 timeout elapses), not a single `advanceUntilIdle()` call. See `FoldersViewModelTest`.
 
+**That poll can itself hang: it never suspends the test body.** `advanceUntilIdle()` +
+`Thread.sleep` in a loop keeps the test thread busy inside runTest, and some work only runs
+once the body suspends and hands the thread back. Found in `TimelineViewModelFilterTest`
+(failed about one run in ten, on CI and locally): when the filtered pager's start was held
+up behind a cache wipe on a real IO thread, its PagingData never reached `cachedIn`'s
+subscribers while the test polled, so no fetch started and the poll timed out. Injecting a
+200 ms sleep into the wipe made it fail every time. Prefer a wait that suspends: a
+`CompletableDeferred` the fake completes, a Room `observeXxx().first { ... }`, or, for a
+window where the correct outcome is that nothing happens, `withContext(Dispatchers.Default)
+{ delay(ms) }`. Other tests still use the busy-poll; switch them over if they flake.
+
 **`androidx.exifinterface`'s `ExifInterface` needs `testOptions.unitTests.isReturnDefaultValues
 = true` to even construct in a plain JVM test** (not Robolectric — an AGP flag). Its
 static initializer calls `android.util.Log.isLoggable`, which the bare `android.jar`
@@ -506,6 +517,12 @@ uses, sidestepping the Robolectric+JUnit5 incompatibility above entirely (`creat
 needs no Hilt/Activity for a plain `@Composable` under test — see that file for the
 pattern). `./gradlew :app:compileDebugAndroidTestKotlin` confirms it compiles.
 
+**Update 2026-12-06:** no longer true of `Pixel_9a`, which now reports Android 17:
+`SelectionUiTest` (`longClick`, `performClick`, multi-step `performTouchInput`) passed 4/4
+on it via `ANDROID_SERIAL=emulator-5554 ./gradlew :app:connectedDebugAndroidTest
+-Pandroid.testInstrumentationRunnerArguments.class=…`. The `Pixel_8a` wasn't retried (it
+holds the dev session, so never run `connectedDebugAndroidTest` on it). The original note:
+
 **This environment's two local AVDs (`Pixel_8a`, `Pixel_9a`, both `android-37.1` —
 a bleeding-edge preview image, not a stable release) can't actually *run* a Compose UI
 test that touches the screen.** `performTouchInput`/`performClick` route through
@@ -613,3 +630,22 @@ access database on the main thread` on a real device the first time anyone actua
 deleted their account. Fixed with `withContext(Dispatchers.IO) { appDatabase.
 clearAllTables() }`. Neither bug — the Retrofit one above or this one — was visible from
 reading the code; both needed a test that actually drove the call.
+
+## R8 smoke test (`:smoketest`)
+
+`./gradlew :smoketest:pixel2api30MinifiedAndroidTest` builds the `minified` build type
+(release + R8, debug-signed) and drives it with UiAutomator. Things that cost a cycle
+while writing it:
+
+* **Preview mode opens the app's own permission explainers first** ("Photos &
+  videos" → "Not now", then "Photo & video location" → "Don't allow"). A test that waits
+  straight for the "Preview mode" banner times out with no crash in logcat. The test
+  declines whatever explainers appear.
+* **A failed wait dumps the window hierarchy to logcat** (tag `MinifiedAppSmokeTest`),
+  in the per-test logcat file under
+  `smoketest/build/outputs/androidTest-results/managedDevice/minified/pixel2api30/`.
+  `grep -o 'text="[^"]*"'` on it shows what was on screen instead.
+* **UiAutomator's "Clicking on non-clickable object" warning is harmless** for
+  Compose: the text node sits inside the button's merged semantics, and the click
+  lands by coordinates.
+

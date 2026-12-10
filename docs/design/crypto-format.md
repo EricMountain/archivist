@@ -103,7 +103,7 @@ used to encrypt more than 2^32 objects.
 
 ## Object encryption
 
-Four kinds of object are encrypted, all with the asset's DEK:
+Five kinds of object are encrypted, all with the asset's DEK:
 
 | Object | Where the ciphertext lives | Mode |
 | --- | --- | --- |
@@ -111,6 +111,7 @@ Four kinds of object are encrypted, all with the asset's DEK:
 | Thumbnail | S3, `thumbs[size].bucket` / `.key` on `#META` | always whole-object |
 | Video preview | S3, `preview.bucket` / `.key` on `#META` (video assets only) | always whole-object |
 | EXIF blob | `exifEnc` on `#META`, inline | always whole-object |
+| Note | `noteEnc` on `#META`, inline, copied to the `N#` search row | always whole-object, padded (see "Notes") |
 
 ### Choosing a mode
 
@@ -142,6 +143,7 @@ objectRef =  "r:" <renditionId>     a rendition
           |  "t:" <size>            a thumbnail, size as decimal longest edge
           |  "p"                    the video preview clip (one per asset, no qualifier)
           |  "x"                    the EXIF blob
+          |  "n"                    the note (one per asset, no qualifier)
 ```
 
 UTF-8, no trailing newline. For v1 the version field is the literal `1`. Examples:
@@ -151,6 +153,7 @@ archivist:1:01K5A2Q8ZCV1D9KXM3BQNR7T2F:r:01K5A2Q8ZCW4MB7XKQNV2HTRF3
 archivist:1:01K5A2Q8ZCV1D9KXM3BQNR7T2F:t:1024
 archivist:1:01K5A2Q8ZCV1D9KXM3BQNR7T2F:p
 archivist:1:01K5A2Q8ZCV1D9KXM3BQNR7T2F:x
+archivist:1:01K5A2Q8ZCV1D9KXM3BQNR7T2F:n
 ```
 
 ULIDs are Crockford base32 and thumbnail sizes are digits, so no field can contain the
@@ -161,6 +164,25 @@ That is the point: an object moved to another asset, a thumbnail relabelled as a
 different size, or a v2 object fed to a v1 decrypter all fail authentication rather than
 producing plausible bytes. Reconstructing it wrongly is a hard failure, which is the
 failure mode you want.
+
+### Notes
+
+A note is encrypted in mode A with object ref `n`, and a fresh IV on every write: an
+edited note is a new encryption, never an update of the old one. Before encrypting, the
+plaintext is padded so the ciphertext shows its length only to the nearest 32 bytes:
+
+```text
+text      = the note, Unicode NFC, UTF-8, at most 2,000 code points
+padded    = text || 0x80 || 0x00 * k        smallest k ≥ 0 making len(padded) % 32 == 0
+noteEnc   = AES-256-GCM(DEK, noteIv, padded, aad = "archivist:1:<photoId>:n")
+```
+
+That's ISO/IEC 7816-4 padding, which always adds at least one byte, so an empty-looking
+remainder is unambiguous. A decrypter strips trailing `0x00` bytes and then exactly one
+`0x80`, and rejects the note if there's no `0x80` or the result isn't valid UTF-8. An
+empty note is never stored: clearing a note removes `noteEnc`. Ciphertext length is
+`len(padded) + 16`: at least 48 bytes, at most 8,048 (8,000 UTF-8 bytes, padded to
+8,032).
 
 ### Mode A — whole-object
 
@@ -581,6 +603,9 @@ Required cases:
 | 23 | ECDH-ES+AES-KW unwrap: fixed static + ephemeral P-256 keypairs, checked from both agreement directions | exact bytes |
 | 24 | Whole-object video preview, `objectRef` `p` | decrypt |
 | 25 | Case 24's ciphertext, unmodified, presented as the 256px thumbnail (`t:256`) | **fail** |
+| 26 | Note, `objectRef` `n`, with multi-byte characters: decrypt to the padded plaintext, then unpad to the text | decrypt, exact text |
+| 27 | Case 26's ciphertext presented as EXIF (`x`) | **fail** |
+| 28 | A note encrypted without the `0x80` padding marker | decrypt, then **reject** on unpad |
 
 Cases 7 and 9 are the boundary cases that decide the "no empty trailing segment"
 question. Case 20 must use a transposition whose character values differ by something
@@ -592,9 +617,9 @@ work — it checks both `ECDH(staticPrivate, ephemeralPublic)` and
 
 Case 25 is why a preview has its own `objectRef` instead of reusing `t:<size>`: a
 preview relabelled as a still (or a still as a preview) must fail authentication rather
-than decrypt to something plausible. Cases 24-25 were added after the original 23 and
+than decrypt to something plausible. Cases 24-28 were added after the original 23 and
 are the only ones whose fixtures `tools/gen-vectors/generate.py` will reproduce
-byte-for-byte on regeneration; the streaming and RSA fixtures use random salts/padding,
+byte-for-byte on regeneration (26-28 come from `tools/gen-vectors/notes.py`); the streaming and RSA fixtures use random salts/padding,
 so regenerating the whole set rewrites them. Add new cases to the manifest rather than
 re-running the generator over the committed files.
 

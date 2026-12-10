@@ -24,6 +24,11 @@ data class DeviceMediaFile(
     /** `MediaStore` `DATE_ADDED`, epoch seconds — when it arrived on the device, which
      * (unlike [dateModified]) an edit doesn't change. */
     val dateAdded: Long = 0L,
+    /** `DATE_TAKEN`, epoch **milliseconds**; null when MediaStore has none. */
+    val dateTakenMs: Long? = null,
+    val mime: String? = null,
+    val width: Int = 0,
+    val height: Int = 0,
 )
 
 /**
@@ -55,7 +60,14 @@ sealed interface MediaDeleteOutcome {
 interface MediaStoreSource {
     suspend fun listFolders(): List<DeviceFolder>
 
-    suspend fun listFiles(bucketId: String): List<DeviceMediaFile>
+    /** With [addedAfterEpochSec], only files whose `DATE_ADDED` is later than it. */
+    suspend fun listFiles(
+        bucketId: String,
+        addedAfterEpochSec: Long? = null,
+    ): List<DeviceMediaFile>
+
+    /** MediaStore's current row for each of [contentUris] it still has. */
+    suspend fun filesByUri(contentUris: List<String>): List<DeviceMediaFile>
 
     /** Caller closes it. [Scanner] reads the whole file exactly once, computing the
      * content hash from this same stream — see its class doc. */
@@ -64,4 +76,13 @@ interface MediaStoreSource {
     /** Plan step 2.13's "remove from both" — deletes one asset's local file(s) (a
      * multi-rendition asset can have more than one) from `MediaStore`. */
     suspend fun requestDelete(contentUris: List<String>): MediaDeleteOutcome
+
+    /** What MediaStore says now about one file, or null when it no longer knows it.
+     * Sharing uses it to tell whether the archived original is still on the phone
+     * unchanged (android.md "Sharing originals", local fast path). The default answers
+     * "unknown", which only ever costs a download. */
+    suspend fun fileInfo(contentUri: String): LocalFileInfo? = null
 }
+
+/** A local file's MediaStore `SIZE` and `DATE_MODIFIED` (epoch seconds). */
+data class LocalFileInfo(val size: Long, val dateModifiedEpochSec: Long)

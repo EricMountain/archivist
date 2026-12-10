@@ -1,5 +1,5 @@
 .PHONY: install build test typecheck deploy deploy-dev plan-dev clean \
-	test-infra-up test-infra-down test-infra-status test-integration \
+	test-infra-up test-infra-down test-infra-status test-integration test-tools \
 	teardown-load-test-dev backfill-histogram backfill-histogram-dev \
 	backfill-places backfill-places-dev geo-build geo-publish geo-publish-dev geo-prune geo-prune-dev
 
@@ -9,7 +9,7 @@ install:
 build: install
 	npm run build
 
-# Pure-unit-test suite only — no DynamoDB Local/MinIO needed, and every test that
+# Pure-unit-test suite only — no DynamoDB Local/S3 emulator needed, and every test that
 # does need them (test/lambda/*, test/repo/*) skips itself via its own RUN check when
 # their env vars aren't set. See test-integration for the full suite.
 test: install
@@ -30,18 +30,28 @@ test-infra-down:
 test-infra-status:
 	./tools/local-infra.sh status
 
-# The full suite, DynamoDB-Local/MinIO-gated tests included. Leaves the containers
+# The full suite, DynamoDB-Local/S3-emulator-gated tests included. Leaves the containers
 # running afterwards (test-infra-down to reclaim them) — rerunning this is meant to be
 # cheap, not a fresh docker pull/boot every time.
 test-integration: install test-infra-up
 	@eval "$$(./tools/local-infra.sh env)" && npm run typecheck && npm run test
 
+# The Python tools under tools/, in fresh venvs from their requirements.txt files: the
+# check CI's `tools` job runs. Needs python3.14 (or PYTHON=...).
+test-tools:
+	./tools/test-python-tools.sh
+
 # Terraform must never be run against a stale build. This is the only supported
 # entry point for a deploy — never `terraform apply` on its own.
 # Explicitly selects the "default" workspace (prod's state) so a deploy never lands in
 # whatever workspace a previous dev session left checked out.
+#
+# After a successful apply, both deploy targets record the live commit in the
+# workspace's deployed-commit SSM parameter (plan 03, step 3.12; a no-op when
+# github_repository is unset) — that's what the CI Lambda deploy starts from. A
+# declined or failed apply exits non-zero, so the marker doesn't move.
 deploy: build
-	cd terraform && terraform workspace select default && terraform apply
+	cd terraform && terraform workspace select default && terraform apply && ../tools/record-deployed-commit.sh
 
 # The dev instance shares prod's backend.hcl (same state bucket) but lives in its own
 # Terraform workspace, so it gets its own state file, and its own tfvars, so it gets its
@@ -50,7 +60,7 @@ plan-dev: build
 	cd terraform && terraform workspace select dev && terraform plan -var-file=../private/instance/dev.tfvars
 
 deploy-dev: build
-	cd terraform && terraform workspace select dev && terraform apply -var-file=../private/instance/dev.tfvars
+	cd terraform && terraform workspace select dev && terraform apply -var-file=../private/instance/dev.tfvars && ../tools/record-deployed-commit.sh
 
 clean:
 	rm -rf dist coverage

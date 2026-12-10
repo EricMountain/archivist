@@ -23,6 +23,7 @@ import {
 } from "./routes/photos";
 import { getFacetPage, getFacets } from "./routes/facets";
 import { getPlaces, putPhotoLocation } from "./routes/places";
+import { getNotes, postPhotosBatch, putPhotoNote } from "./routes/notes";
 import { deleteAccount } from "./routes/account";
 import { deleteDeviceRoute, getDevices, patchDevice } from "./routes/devices";
 import { getSettings, patchSettings } from "./routes/settings";
@@ -76,6 +77,8 @@ export const routes: Record<string, RouteEntry> = {
   "POST /photos/{photoId}/restore": { handler: postRestore, authMode: "owner" },
   "POST /photos/{photoId}/thumbs": { handler: postPhotoThumbs, authMode: "owner" },
   "PUT /photos/{photoId}/location": { handler: putPhotoLocation, authMode: "owner" },
+  "PUT /photos/{photoId}/note": { handler: putPhotoNote, authMode: "owner" },
+  "POST /photos/batch": { handler: postPhotosBatch, authMode: "owner" },
 
   "GET /trash": { handler: getTrash, authMode: "owner" },
 
@@ -83,6 +86,7 @@ export const routes: Record<string, RouteEntry> = {
   "GET /facets/{type}/{value}": { handler: getFacetPage, authMode: "owner" },
 
   "GET /places": { handler: getPlaces, authMode: "owner" },
+  "GET /notes": { handler: getNotes, authMode: "owner" },
 
   "GET /devices": { handler: getDevices, authMode: "owner" },
   "PATCH /devices/{deviceKey}": { handler: patchDevice, authMode: "owner" },

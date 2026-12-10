@@ -6,7 +6,8 @@ parts of `design.md` rather than the happy path: multi-rendition grouping, all f
 stripped on upload, and the location cases: a full place, a region-only place, a town
 with no region, GPS with no place at all (open sea), a trashed located asset, and two
 places from an OpenStreetMap region pack, one with a village and hamlet, one with a
-national park and a lake.
+national park and a lake. Three assets have notes: an edited one, one with accents that
+also explains a wrong date, and one on a trashed asset that search must not find.
 
 ## Conventions
 
@@ -42,6 +43,7 @@ national park and a lake.
 | `#SETTINGS` / `#PROFILE` | the one settings item on an `O#` partition, or profile item on a `U#` partition |
 | `#DEVICES` / `#KEYS` | fixed `pk` suffixes marking an owner's device-config or key-wrapping collection |
 | `#PLACES` | fixed `pk` suffix marking an owner's place vocabulary (pattern 16); its `sk`s are `C#<cc>`, `R#<region>`, `L#<place id>` |
+| `#NOTES` | fixed `pk` suffix marking an owner's note search copy (pattern 17); its `sk`s are `N#<photoId>` |
 | `#TRASH` | `pk` suffix marking the trash partition of `timeline_gsi` (see "Trashing reuses `timeline_gsi`" in `design.md`) |
 | `REGISTRY#OWNERS` | the one fixed `pk` listing every owner in the deployment, for the purge sweep |
 
@@ -57,15 +59,15 @@ closed vocabulary, listed in full under "`F#` facet items" in `design.md`.
 
 | # | Asset | Renditions | Exercises |
 | --- | --- | --- | --- |
-| A1 | Temple, Kyoto | 1 (heic) | the ordinary case; a full `place`, whose town and region share a name |
+| A1 | Temple, Kyoto | 1 (heic) | the ordinary case; a full `place`, whose town and region share a name; a note, edited once (`noteRev 2`) |
 | A2 | Canon R5 frame | 2 (cr3 + jpg) | grouping, chunking, device tz default |
 | A3 | Live Photo, Kyoto | 2 (heic + mov) | motion rendition, no stray video in timeline; a second photo in the same place (`n 2`) |
-| A4 | Scanned 1998 wedding photo | 1 (jpg) | no EXIF at all → `file-mtime`, `assumed-utc` |
+| A4 | Scanned 1998 wedding photo | 1 (jpg) | no EXIF at all → `file-mtime`, `assumed-utc`; a note with accents, recording the date the timeline can't |
 | A5 | Alps, wrong camera clock | 1 (jpg) | `upload-forced` offset override |
 | A6 | Burst frame 1, from the ferry | 1 (jpg) | identical `takenAt` …; GPS but no `place` (open sea) |
 | A7 | Burst frame 2, from the ferry | 1 (jpg) | … resolved by `photoId` tiebreak |
 | A8 | Video clip, mountain hike | 1 (mp4) | 480 MB, chunked, video as its own asset; location from the MP4's ISO-6709 tag; region-only `place` |
-| A9 | Trashed duplicate | 1 (jpg) | soft delete — absent from the timeline, present in trash; its place facets lose their keys and it isn't counted in `#PLACES` |
+| A9 | Trashed duplicate | 1 (jpg) | soft delete — absent from the timeline, present in trash; its place facets lose their keys and it isn't counted in `#PLACES`; its note stays on `#META` but has no `#NOTES` row |
 | A10 | Beach, GPS present on the phone | 1 (jpg) | `stripLocationOnUpload` — no GPS in `exifEnc`, no `place`, offset ladder skips rung 3 |
 | A11 | Harbour, Stanley, Falkland Islands | 1 (heic) | a town with no region — GeoNames has no admin1 for it, so `place` is `{cc, locality}`, with no `F#REGION#` and no `regionName` |
 | A12 | Hamlet path, Chamonix valley | 1 (jpg) | a region-pack place: an OSM commune as `locality`, a `sub` and a `spot`, a nature reserve in `areas`; five `F#PLACE#` facets, OSM ids beside GeoNames ones in the vocabulary |
@@ -110,6 +112,11 @@ O#01J7X…#M#01K5A2Q8ZCV1D9KXM3BQNR7T2F
                                                                       name: Kyoto},
                                                            src: geonames-cities500@
                                                                 2026-10-20}
+                                              noteEnc     <b64>   ← "Fushimi Inari at dawn"
+                                                          (48 B: 21 padded to 32,
+                                                          plus the 16-byte tag)
+                                              noteIv      <b64>
+                                              noteRev     2       ← written, then edited
                                               groupSrc    stem
                                               status      ready
                                               timelinePk  O#01J7XQP4M2N8VBKD3RTYFW9GHC
@@ -289,6 +296,10 @@ O#01J7X…#M#01K5A2QF7NKD3VYB8MQXTG5HW9
                          takenAtSrc  file-mtime
                          deviceKey   (absent — no Make/Model in EXIF)
                          exifEnc     (absent — no EXIF to encrypt)
+                         noteEnc     <b64>   ← "Cousins' wedding, église
+                                     Saint-Étienne, June 1998" (80 B)
+                         noteIv      <b64>
+                         noteRev     1
                          status      ready
 
                 R#01K5A2QF7NPXM2BQK9NTWVRD4H
@@ -302,6 +313,12 @@ O#01J7X…#M#01K5A2QF7NKD3VYB8MQXTG5HW9
 No `CAMERA`, `DEVICE` or `LENS` facets — nothing to index. `YEAR` is
 2011, following `takenAt` rather than the truth, which is the same limitation wearing a
 different hat.
+
+The note is where the truth survives: a note search for "1998" finds this photo even
+though nothing else about it says 1998. The note's 49 characters are 51 UTF-8 bytes
+(`é` and `É` take two each), padded to 64; the 80 bytes shown are the ciphertext, with
+the 16-byte tag. A1's 21-byte note pads to 32 instead, so the server can tell the two
+notes apart by size bucket and nothing finer.
 
 ---
 
@@ -437,6 +454,9 @@ O#01J7X…#M#01K5A2QRG2WBK4XN7QTMVD3HRY
                          deviceKey   google|pixel 9|-
                          place       {cc: JP, region: JP.22 Kyoto,
                                       locality: 1857910 Kyoto, src: …}   ← kept, for restore
+                         noteEnc     <b64>   ← "Duplicate of the dawn shot";
+                         noteIv      <b64>      kept, for restore
+                         noteRev     1
                          deletedAt   2026-08-06T20:14:52.000Z
                          deletedBy   "Pixel 9"
                          status      ready                      ← orthogonal to deletion
@@ -890,6 +910,34 @@ those rows is one search suggestion.
 `exifEnc`, which this partition never sees, and no place to count. A10 has no location at
 all. Nothing about A6/A7's position is readable here or anywhere else on the server.
 
+## Note search items (pattern 17)
+
+The `O#<ownerId>#NOTES` partition: one row per *live* photo with a note. A1 and A4 have
+one; A9's note is still on its `#META`, but its row was deleted when it was trashed.
+
+```text
+pk                                  sk                            attributes
+O#01J7XQP4M2N8VBKD3RTYFW9GHC#NOTES  #META                         version 5   total 2
+O#01J7XQP4M2N8VBKD3RTYFW9GHC#NOTES  N#01K5A2Q8ZCV1D9KXM3BQNR7T2F  noteEnc <b64>   noteIv <b64>    A1
+                                                                  encDek <b64>    encKeyId mk-3
+                                                                  takenAt 2026-07-14T09:22:05.000Z
+                                                                  tzOffsetMin 540
+O#01J7XQP4M2N8VBKD3RTYFW9GHC#NOTES  N#01K5A2QF7NKD3VYB8MQXTG5HW9  noteEnc <b64>   noteIv <b64>    A4
+                                                                  encDek <b64>    encKeyId mk-3
+                                                                  takenAt 2011-03-02T19:44:10.000Z
+                                                                  tzOffsetMin 0
+```
+
+**`version` is 5**: A1's note written and edited (2), A4's written (1), A9's written (1),
+and A9 trashed, which deleted its row (1). `total` is 2, live noted photos.
+
+**`noteEnc` here is the same ciphertext as on `#META`**, copied in the same transaction,
+not re-encrypted. `noteIv` is the same too, so the copy decrypts with the same AAD,
+`archivist:1:<photoId>:n`.
+
+**Nothing in this partition is readable by the server** except which photos have a
+note, their dates, and the notes' lengths to 32 bytes.
+
 ## facet_gsi
 
 A slice, showing four different facet types sharing one index:
@@ -941,7 +989,10 @@ are one query with a different `BETWEEN`.
    A12, a commune, park and lake for A13, nothing for A6/A7 at sea. A10, stripped, has
    neither. Place keys are ids, so the town and the region both called "Kyoto" never
    collide, and nor do a GeoNames id and an OSM one.
-8. **Nothing in the media partitions references a `userId`.** Media hangs off
+8. **Notes are in two places, and only one is searched.** A1, A4 and A9 have `noteEnc`
+   on `#META`; only A1 and A4 have an `N#` row. A9's trash removed the row and kept the
+   note, so a restore puts the row back from `#META` without the client re-sending it.
+9. **Nothing in the media partitions references a `userId`.** Media hangs off
    `ownerId`; users reach it through a membership item. That's what would let a second
    person be added without touching a single photo row.
 
@@ -1169,6 +1220,50 @@ Second, the chosen suggestion is an ordinary facet query:
 ":f": "O#01J7X…#F#PLACE#n200202"  // → A12, found by its suburb
 ":f": "O#01J7X…#F#PLACE#r600606"     // → A13, found by its national park
 ":f": "O#01J7X…#F#REGION#FR.84"       // → A12, A13
+```
+
+### Note search (patterns 17, 1e)
+
+Three steps, and only the last one depends on the query. First, fetch the notes: one
+query on the `#NOTES` partition, ETag'd by `version` like the place vocabulary.
+
+```js
+{
+  TableName: "archivist-media",
+  KeyConditionExpression: "pk = :pk",
+  ExpressionAttributeValues: { ":pk": "O#01J7XQP4M2N8VBKD3RTYFW9GHC#NOTES" }
+}
+// → #META, N#01K5A2Q8ZCV1…(A1), N#01K5A2QF7NKD…(A4)
+```
+
+Second, on the device: unwrap each row's `encDek`, decrypt `noteEnc` with AAD
+`archivist:1:<photoId>:n`, strip the padding, and fold (NFKD, strip accents,
+lowercase). A4's note becomes `cousins' wedding, eglise saint-etienne, june 1998`. Then
+each whitespace-separated query token must be a substring:
+
+* `inari` → A1. `INARI` → A1, the query is folded too.
+* `etienne` → A4, though the note says `Étienne`.
+* `1998` → A4, the photo the timeline files under 2011.
+* `dawn` → A1 only. A9's note also says "dawn", but A9 has no row.
+* `dawn inari` → A1: both tokens are in its note, in any order.
+* `dawn 1998` → nothing: no one note has both.
+
+Third, the matches, newest `takenAt` first, are fetched for the grid, up to 100 per call:
+
+```js
+{
+  RequestItems: {
+    "archivist-media": {
+      Keys: [
+        { pk: "O#01J7X…#M#01K5A2Q8ZCV1D9KXM3BQNR7T2F", sk: "#META" },   // A1
+        { pk: "O#01J7X…#M#01K5A2QF7NKD3VYB8MQXTG5HW9", sk: "#META" }    // A4
+      ],
+      ProjectionExpression: "photoId, takenAt, thumbs, preview, place, encDek, encKeyId, width, height, mime, tzOffsetMin, status, deletedAt"
+    }
+  }
+}
+// → A1, A4. A photo trashed since the client's copy was fetched comes back with
+//   deletedAt and is reported in `missing`, not shown.
 ```
 
 ### One photo (patterns 1, 1b, 1c)

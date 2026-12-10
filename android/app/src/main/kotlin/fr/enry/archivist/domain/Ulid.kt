@@ -19,6 +19,20 @@ object Ulid {
 
     fun generate(now: Long = System.currentTimeMillis()): String = encodeTime(now) + encodeRandom()
 
+    /** The millisecond timestamp in [ulid]'s first 10 characters, or null when it isn't
+     * one. Used to age the share batches named after a ULID (android.md "Sharing
+     * originals"), so their age survives a copy or a clock-skewed `lastModified`. */
+    fun timestampOf(ulid: String): Long? {
+        if (ulid.length != TIME_LEN + RANDOM_LEN) return null
+        var t = 0L
+        for (i in 0 until TIME_LEN) {
+            val v = ENCODING.indexOf(ulid[i].uppercaseChar())
+            if (v < 0) return null
+            t = t * 32 + v
+        }
+        return t
+    }
+
     private fun encodeTime(time: Long): String {
         var t = time
         val chars = CharArray(TIME_LEN)

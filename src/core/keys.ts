@@ -194,6 +194,26 @@ export function placeLocalitySk(geonameId: string): string {
 }
 
 // ---------------------------------------------------------------------------
+// Note search copy (pattern 17) — one row per live photo with a note.
+// ---------------------------------------------------------------------------
+
+/** `O#<ownerId>#NOTES` — one `N#<photoId>` row per live noted photo, plus `#META`
+ * carrying the version every `GET /notes` response is ETagged with. */
+export function notesPk(ownerId: string): string {
+  return `${ownerPk(ownerId)}${SEP}NOTES`;
+}
+
+/** sk of the note partition's own `#META` item. */
+export function notesMetaSk(): string {
+  return "#META";
+}
+
+/** sk of one photo's note row: `N#<photoId>`. */
+export function noteRowSk(photoId: string): string {
+  return `N${SEP}${photoId}`;
+}
+
+// ---------------------------------------------------------------------------
 // facet_gsi (queries 4, 5, 7, 8) — sparse, written only on F# items.
 // ---------------------------------------------------------------------------
 

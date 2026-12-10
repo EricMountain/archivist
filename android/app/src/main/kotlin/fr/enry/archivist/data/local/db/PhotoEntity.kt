@@ -42,7 +42,8 @@ enum class AssetStatus {
  * Room is the source of truth the UI reads (`android.md`, "Architecture") — this table
  * is filled by a `RemoteMediator` against `GET /photos` (plan step 2.11), never written
  * to speculatively by the upload pipeline; a locally-queued file only appears here once
- * the server has actually assigned it a `photoId`.
+ * the server has actually assigned it a `photoId`. Until then the grid shows it from
+ * `device_photos` ([DevicePhotoEntity]).
  */
 @Entity(tableName = "photos", indices = [Index("takenAt")])
 data class PhotoEntity(
@@ -210,17 +211,12 @@ interface PhotoDao {
         limit: Int,
     ): List<PhotoEntity>
 
-    /** Newest-first, everything at or before [takenAt] — the candidates a jump to a
-     * day chooses its landing from when the day is already cached. [takenAt] is a
-     * fixed-width ISO bound, so the string comparison is chronological. */
-    @Query("SELECT * FROM photos WHERE takenAt <= :takenAt ORDER BY takenAt DESC, photoId DESC LIMIT :limit")
-    suspend fun pageAtOrBefore(
-        takenAt: String,
-        limit: Int,
-    ): List<PhotoEntity>
-
     @Query("SELECT * FROM photos WHERE photoId = :photoId")
     suspend fun getByPhotoId(photoId: String): PhotoEntity?
+
+    /** The cached window's older edge, null when the cache is empty. */
+    @Query("SELECT MIN(takenAt) FROM photos")
+    suspend fun oldestTakenAt(): String?
 
     @Query("DELETE FROM photos WHERE photoId = :photoId")
     suspend fun deleteByPhotoId(photoId: String)

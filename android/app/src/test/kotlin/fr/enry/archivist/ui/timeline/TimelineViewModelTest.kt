@@ -6,6 +6,7 @@ import fr.enry.archivist.crypto.MasterKey
 import fr.enry.archivist.data.local.InstanceStore
 import fr.enry.archivist.data.local.db.AppDatabase
 import fr.enry.archivist.data.local.db.AssetStatus
+import fr.enry.archivist.data.local.db.FacetStreamEntity
 import fr.enry.archivist.data.local.db.PhotoEntity
 import fr.enry.archivist.data.local.db.TimelineKey
 import fr.enry.archivist.data.local.db.buildTestDatabase
@@ -23,6 +24,7 @@ import fr.enry.archivist.data.repo.MasterKeyHolder
 import fr.enry.archivist.data.repo.PhotoRepository
 import fr.enry.archivist.data.repo.PlaceFilterRepository
 import fr.enry.archivist.data.repo.TimelineHistogram
+import fr.enry.archivist.data.repo.DevicePhotoRepository
 import fr.enry.archivist.data.repo.UploadEvents
 import fr.enry.archivist.ui.search.SelectionState
 import fr.enry.archivist.ui.search.selectionTreeFor
@@ -38,9 +40,11 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -53,6 +57,7 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
@@ -166,7 +171,12 @@ class TimelineViewModelFilterTest {
     private fun viewModel(filterRepo: PlaceFilterRepository = filterRepository): TimelineViewModel {
         val keys = MasterKeyHolder().also { it.set(MasterKey.of(ByteArray(32) { 1 })) }
         val instanceStore = mock<InstanceStore>().also { whenever(it.current).thenReturn(flowOf(null)) }
-        return TimelineViewModel(photoRepository, filterRepo, keys, instanceStore, UploadEvents())
+        val devicePhotos =
+            mock<DevicePhotoRepository>().also {
+                whenever(it.pending()).thenReturn(flowOf(emptyList()))
+                whenever(it.changes()).thenReturn(emptyFlow())
+            }
+        return TimelineViewModel(photoRepository, filterRepo, keys, instanceStore, UploadEvents(), devicePhotos)
     }
 
     /** Collects both grids' flows, as the screen does. */
@@ -329,6 +339,49 @@ class TimelineViewModelFilterTest {
         }
 
     @Test
+    fun `show in timeline jumps the unfiltered grid to the photo itself, and keeps the filter`() =
+        runTest(dispatcher) {
+            val landing = TimelineKey("2026-06-30T23:30:00.000Z", "p7")
+            photoRepository.stub { onBlocking { jumpToPhoto(any()) } doReturn JumpOutcome(landing) }
+            val vm = viewModel()
+            collectGrids(vm)
+            val jumps = mutableListOf<JumpLanding>()
+            backgroundScope.launch { vm.jumpCompleted.collect { jumps += it } }
+            vm.onSelectionChanged(state("kyoto"))
+            advanceTimeBy(FILTER_DEBOUNCE_MS + 1)
+            runCurrent()
+
+            // 23:30 UTC at +02:00 is the next local day: the day the grid's headers show.
+            val target = photo("p7", "2026-06-30T23:30:00.000Z", tzOffsetMin = 120)
+            assertTrue(vm.showInTimeline(target))
+            advanceUntilIdle()
+            verify(photoRepository).jumpToPhoto(TimelineKey(target.takenAt, target.photoId))
+            verify(photoRepository, never()).jumpTo(anyOrNull(), any())
+            verify(filterRepository, never()).localLanding(any(), anyOrNull())
+            val jump = jumps.single()
+            assertEquals(TimelineMode.UNFILTERED, jump.mode)
+            assertEquals(landing, jump.landing)
+            assertEquals(TimelineKey(target.takenAt, target.photoId), jump.focus)
+            assertEquals(RailPosition(LocalDate.of(2026, 7, 1)), jump.position)
+            // Clearing is the caller's, once the grid has moved.
+            assertNotNull(vm.activeFilter.value)
+        }
+
+    @Test
+    fun `show in timeline reports a failed jump and doesn't announce one`() =
+        runTest(dispatcher) {
+            photoRepository.stub { onBlocking { jumpToPhoto(any()) } doReturn null }
+            val vm = viewModel()
+            collectGrids(vm)
+            val jumps = mutableListOf<JumpLanding>()
+            backgroundScope.launch { vm.jumpCompleted.collect { jumps += it } }
+            runCurrent()
+            assertFalse(vm.showInTimeline(photo("p7", "2026-07-01T12:00:00.000Z")))
+            advanceUntilIdle()
+            assertTrue(jumps.isEmpty())
+        }
+
+    @Test
     fun `clear leaves no filter, cancels the filtered pager and empties the cache`() =
         runTest(dispatcher) {
             val vm = viewModel()
@@ -395,11 +448,11 @@ class TimelineViewModelFilterTest {
                 runCurrent()
                 // PagingData loads only when something presents it.
                 backgroundScope.launch { vm.filteredTimeline.asSnapshot() }
-                awaitReal("the stream's first page") { db.facetStreamDao().stream("REGION#JP.22") != null }
+                awaitStreams(db, "REGION#JP.22") { it.isNotEmpty() }
                 assertEquals(listOf(photo), db.photoDao().pageFromStart(10))
 
                 vm.clearFilter()
-                awaitReal("the cache emptied") { db.facetStreamDao().stream("REGION#JP.22") == null }
+                awaitStreams(db, "REGION#JP.22") { it.isEmpty() }
                 assertEquals(listOf(photo), db.photoDao().pageFromStart(10))
                 assertNull(vm.activeFilter.value)
             } finally {
@@ -424,10 +477,14 @@ class TimelineViewModelFilterTest {
             try {
                 val gate = CompletableDeferred<Unit>()
                 val calls = AtomicInteger()
+                val firstFetchStarted = CompletableDeferred<Unit>()
                 val fetcher =
                     fr.enry.archivist.data.repo.FacetPageFetcher { _, value, _, _ ->
                         val n = calls.incrementAndGet()
-                        if (n == 1) withContext(NonCancellable) { gate.await() }
+                        if (n == 1) {
+                            firstFetchStarted.complete(Unit)
+                            withContext(NonCancellable) { gate.await() }
+                        }
                         FacetPageResponse(
                             listOf(FacetEntryDto("p$n", "REGION", value, "2026-07-0${n}T10:00:00.000Z", encDek = "d", encKeyId = "k")),
                             null,
@@ -448,7 +505,7 @@ class TimelineViewModelFilterTest {
                         if (e !is kotlinx.coroutines.CancellationException) errors += e
                     }
                 }
-                awaitReal("the first session's fetch in flight") { calls.get() == 1 }
+                firstFetchStarted.await()
 
                 vm.clearFilter()
                 vm.onSelectionChanged(state("kyoto"))
@@ -461,13 +518,13 @@ class TimelineViewModelFilterTest {
                     }
                 }
                 // Give the re-applied filter every chance to run ahead of the stuck clear.
-                settleReal(300)
+                holdReal(300)
                 gate.complete(Unit)
-                settleReal(300)
 
                 val key = "REGION#JP.22"
-                awaitReal("the re-applied filter's page in the cache") { db.facetStreamDao().stream(key) != null }
-                settleReal(200)
+                awaitStreams(db, key) { it.isNotEmpty() }
+                // ...and a late wipe every chance to delete it.
+                holdReal(200)
                 assertNotNull(db.facetStreamDao().stream(key), "the pending clear wiped the new selection's first page")
                 assertEquals(listOf("p2"), repo.MergedPageQueries(setOf(key)).pageFromStart(10).map { it.photoId })
                 assertEquals(emptyList<Throwable>(), errors)
@@ -477,26 +534,33 @@ class TimelineViewModelFilterTest {
             }
         }
 
-    /** Lets real-thread work run for about [ms] while advancing virtual time. */
-    private fun TestScope.settleReal(ms: Long) {
-        val until = System.currentTimeMillis() + ms
-        while (System.currentTimeMillis() < until) {
-            advanceUntilIdle()
-            Thread.sleep(10)
-        }
+    /**
+     * Suspends until the `facet_streams` rows for [key] satisfy [condition]. Room's flow
+     * re-emits on every write, so this waits for the write itself rather than polling, and
+     * runTest keeps running the test dispatcher meanwhile.
+     *
+     * These waits used to busy-poll (`advanceUntilIdle()` + `Thread.sleep`) without ever
+     * suspending the test body, which starved work that only runs once the body yields its
+     * thread. When the pager's start was held up behind the first session's cache wipe (a
+     * real IO thread), the filtered pager's PagingData never reached `cachedIn`'s
+     * subscribers, nothing presented it, no fetch started, and the poll timed out — about
+     * one run in ten on CI and locally.
+     */
+    private suspend fun awaitStreams(
+        db: AppDatabase,
+        key: String,
+        condition: (List<FacetStreamEntity>) -> Boolean,
+    ) {
+        db.facetStreamDao().observeStreams(setOf(key)).first(condition)
     }
 
-    /** Room and the repository's scope run on real threads: advance virtual time and poll
-     * (android/AGENTS.md, "A Room suspend DAO call can resume on a real thread"). */
-    private suspend fun TestScope.awaitReal(
-        what: String,
-        condition: suspend () -> Boolean,
-    ) {
-        val deadline = System.currentTimeMillis() + 5_000
-        while (!condition()) {
-            check(System.currentTimeMillis() < deadline) { "timed out waiting for $what" }
-            advanceUntilIdle()
-            Thread.sleep(10)
-        }
+    /**
+     * A real-time window for a racing real-thread party (a stuck clear, a late wipe) to
+     * misbehave in. Inherently real-time: the correct outcome is that nothing happens, so
+     * there is no event to await. Suspends rather than sleeping the test thread, so runTest
+     * keeps running the test dispatcher (and advancing virtual time) throughout.
+     */
+    private suspend fun holdReal(ms: Long) {
+        withContext(Dispatchers.Default) { delay(ms) }
     }
 }
