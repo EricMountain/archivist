@@ -72,12 +72,21 @@ android {
         // managed device: the :smoketest module drives it from outside the app's
         // process, the only way to test a minified build without keep rules for the
         // test code itself. The suffix lets it sit beside a real install. Never
-        // published: GPP only acts on `release`, and only with credentials set.
+        // published: GPP acts on every non-debuggable variant, so `playConfigs` below
+        // switches it off for this one (`:app:publishBundle` otherwise tried to
+        // publish `fr.enry.archivist.minified` and failed with a 404).
         create("minified") {
             initWith(getByName("release"))
             applicationIdSuffix = ".minified"
             signingConfig = signingConfigs.getByName("debug")
             matchingFallbacks += "release"
+        }
+    }
+
+    // See `minified` above: only `release` is ever published.
+    playConfigs {
+        register("minified") {
+            enabled.set(false)
         }
     }
 
