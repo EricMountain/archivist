@@ -873,13 +873,47 @@ which at roughly 8 minutes a build is more headroom than a solo project will use
 
 `--no-daemon` and the Gradle remote build cache keep runs quick.
 
+### Shrinking (R8)
+
+Release builds run R8: shrinking, optimization, obfuscation and resource shrinking
+(`proguard-android-optimize.txt` plus `app/proguard-rules.pro`). Play requires it in
+practice. From 2027-02-15, an app with over 10 MB of DEX must show at least 25%
+optimization coverage. Unshrunk, this app was 49 MB of DEX across five files; with R8 it
+is 6.6 MB in one, below the threshold altogether, and the bundle shrank from 22.9 MB
+to 13.9 MB.
+
+Every library ships its own consumer keep rules. BouncyCastle is used only through its
+lightweight API (direct class references, no JCA provider lookup by name), which R8 can
+see. `proguard-rules.pro` therefore holds only the line-number attributes. A rule goes
+there only for reflection or a class named in a string, with the reason next to it.
+Diagnostic messages that fall back to `e::class.simpleName` may show an obfuscated
+name for the app's own exception classes; nothing persisted depends on a class name
+(WorkManager's own rules keep worker class names).
+
+Stack traces stay readable: the bundle embeds the mapping
+(`BUNDLE-METADATA/com.android.tools.build.obfuscation/proguard.map`), and Play uses it
+without a separate upload.
+
+**Testing the R8 output.** The instrumented suite tests the debug build, so a missing
+keep rule would pass CI and break only the release. The `minified` build type is
+`release` signed with the debug key, with a `.minified` suffix so it installs beside a
+real copy. The `:smoketest` module (`com.android.test`, self-instrumenting) drives it
+with UiAutomator from its own process, so the app runs exactly as shipped and the test
+code needs no keep rules. It walks preview mode, Settings and Storage, then connects to
+an `.invalid` host and expects the "couldn't reach" message, which runs Retrofit's
+suspend proxy and the serialization converter. It fails if the app's process ID
+changes. This covers what can run without a server; sign-in, unlock, upload and
+decryption under R8 are first exercised by the internal-track build.
+
 ### CI and release, as built
 
 `.github/workflows/android-ci.yml` (every PR and push to `main`; a `changes` job skips
 the real work when nothing under `android/` changed, and the `android-ci-ok` gate job
 reports either way, so it can be a required check) runs `:core:crypto:testDebugUnitTest`, `:app:testDebugUnitTest`, `:app:assembleDebug`,
 then the instrumented suite on a Gradle Managed Device (`pixel2api30`, `aosp-atd`,
-declared in `app/build.gradle.kts`'s `testOptions.managedDevices`) — GitHub's standard
+declared in `app/build.gradle.kts`'s `testOptions.managedDevices`), then the R8 smoke
+test on the same device (`:smoketest:pixel2api30MinifiedAndroidTest`, see "Shrinking
+(R8)" above) — GitHub's standard
 Linux runners have hardware-accelerated Android virtualization once the job grants
 itself KVM group access, which the workflow does as its own step rather than relying on
 a third-party emulator-runner action. `gradle/actions/setup-gradle` provides the actual

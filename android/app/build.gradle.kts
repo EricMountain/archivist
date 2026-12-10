@@ -52,10 +52,32 @@ android {
             applicationIdSuffix = ".debug"
         }
         release {
-            isMinifyEnabled = false
+            // R8: shrink, optimize, obfuscate. Without it the bundle carried ~49 MB of
+            // DEX over five files; with it, ~6.6 MB in one. Play's DEX requirement
+            // (from 2027-02-15) wants an app over 10 MB of DEX to show at least 25%
+            // optimization coverage. Every library here ships its own consumer keep
+            // rules; proguard-rules.pro holds anything the app itself needs. See
+            // "Shrinking (R8)" in docs/design/android.md.
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro",
+            )
             if (releaseKeystorePath != null) {
                 signingConfig = signingConfigs.getByName("release")
             }
+        }
+        // Release with the debug key, so CI can install the exact R8 output on a
+        // managed device: the :smoketest module drives it from outside the app's
+        // process, the only way to test a minified build without keep rules for the
+        // test code itself. The suffix lets it sit beside a real install. Never
+        // published: GPP only acts on `release`, and only with credentials set.
+        create("minified") {
+            initWith(getByName("release"))
+            applicationIdSuffix = ".minified"
+            signingConfig = signingConfigs.getByName("debug")
+            matchingFallbacks += "release"
         }
     }
 

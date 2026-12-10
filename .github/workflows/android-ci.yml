@@ -129,6 +129,13 @@ jobs:
       - name: Instrumented tests (Gradle managed device)
         run: ./gradlew --no-daemon :app:pixel2api30DebugAndroidTest
 
+      # The suite above tests the debug build; releases ship R8's output. This builds
+      # the `minified` build type (release + R8, debug-signed) and drives it with
+      # UiAutomator on the same managed device, so a keep rule R8 needed fails here
+      # rather than in the release. See "Shrinking (R8)" in docs/design/android.md.
+      - name: Smoke test the R8 build (Gradle managed device)
+        run: ./gradlew --no-daemon :smoketest:pixel2api30MinifiedAndroidTest
+
       - name: Upload test reports
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -138,6 +145,7 @@ jobs:
             android/app/build/reports/tests/
             android/core/crypto/build/reports/tests/
             android/app/build/outputs/androidTest-results/
+            android/smoketest/build/outputs/androidTest-results/
           retention-days: 14
 
   # The one required check (step 3.17). Passes when every job it needs succeeded or

@@ -630,3 +630,22 @@ access database on the main thread` on a real device the first time anyone actua
 deleted their account. Fixed with `withContext(Dispatchers.IO) { appDatabase.
 clearAllTables() }`. Neither bug — the Retrofit one above or this one — was visible from
 reading the code; both needed a test that actually drove the call.
+
+## R8 smoke test (`:smoketest`)
+
+`./gradlew :smoketest:pixel2api30MinifiedAndroidTest` builds the `minified` build type
+(release + R8, debug-signed) and drives it with UiAutomator. Things that cost a cycle
+while writing it:
+
+* **Preview mode opens the app's own permission explainers first** ("Photos &
+  videos" → "Not now", then "Photo & video location" → "Don't allow"). A test that waits
+  straight for the "Preview mode" banner times out with no crash in logcat. The test
+  declines whatever explainers appear.
+* **A failed wait dumps the window hierarchy to logcat** (tag `MinifiedAppSmokeTest`),
+  in the per-test logcat file under
+  `smoketest/build/outputs/androidTest-results/managedDevice/minified/pixel2api30/`.
+  `grep -o 'text="[^"]*"'` on it shows what was on screen instead.
+* **UiAutomator's "Clicking on non-clickable object" warning is harmless** for
+  Compose: the text node sits inside the button's merged semantics, and the click
+  lands by coordinates.
+
