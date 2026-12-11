@@ -62,6 +62,18 @@ future Gradle/AGP bump surfaces new `android.*` deprecation warnings mentioning 
 in version 10.0" for properties not yet flipped, the fix pattern is the same: flip the
 property to the value AGP 10 will hardcode and rebuild, don't just silence the warning.
 
+**A Kotlin minor bump can fail `:app:hiltJavaCompileDebug` with `Provided Metadata
+instance has version 2.5.0, while maximum supported version is 2.4.0`.** Hilt's
+processor reads class metadata with `org.jetbrains.kotlin:kotlin-metadata-jvm`, which is
+*not* shaded. Hilt pulls in whatever version it was built against (2.61 → 2.3.21), and
+that version reads at most one Kotlin minor ahead. Kotlin 2.5.0 hit this. The fix is
+already in place: `ksp(libs.kotlin.metadata.jvm)` in `app/build.gradle.kts`, with
+`version.ref = "kotlin"`, so the reader moves with the compiler. The
+`hiltAnnotationProcessor*` configurations inherit from `ksp`, which you can check with
+`./gradlew :app:dependencies --configuration hiltAnnotationProcessorDebug | grep
+kotlin-metadata`. If this error comes back anyway, check that the pin still resolves.
+Don't hold Kotlin back.
+
 ## Testing
 
 **`DataStore`'s default internal scope is real `Dispatchers.IO`, invisible to a test's
