@@ -1,12 +1,12 @@
 [versions]
 agp = "9.5.3"
-kotlin = "2.4.21"
-ksp = "2.3.14"
+kotlin = "2.5.0"
+ksp = "2.3.15"
 coreKtx = "1.15.0"
 lifecycleRuntimeKtx = "2.8.7"
 activityCompose = "1.9.3"
-composeBom = "2026.11.01"
-hilt = "2.60.1"
+composeBom = "2026.12.00"
+hilt = "2.61"
 hiltNavigationCompose = "1.4.0"
 kotlinxCoroutines = "1.11.0"
 kotlinxSerialization = "1.13.0"
@@ -37,7 +37,7 @@ media3 = "1.11.0"
 # stdlib (2.3.10+) than this repo's pinned Kotlin 2.2.10 compiler can read
 # ("compiled with an incompatible version of Kotlin" at compile time) -- 3.3.0 is the
 # newest release still built against kotlin-stdlib 2.2.0, matching this repo exactly.
-coil = "3.6.3"
+coil = "3.7.0"
 gradlePlayPublisher = "4.1.2"
 
 [libraries]
