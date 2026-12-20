@@ -5,9 +5,10 @@
 # production unattended, so it should never be the first to install a new version.
 # (Security updates ignore both the schedule and the cooldown, which is intended.)
 #
-# One group per ecosystem, minor and patch only. Majors arrive as individual PRs and
-# never automerge (dependabot-automerge.yml), so a group PR is always safe to merge on
-# green CI. Terraform PRs never automerge either: a provider bump needs `make deploy`.
+# One group per ecosystem, minor and patch only. Majors arrive as individual PRs, so a
+# major that breaks CI holds up only itself, not the week's minor/patch group. Every
+# update type automerges on green CI (dependabot-automerge.yml) except Terraform's: a
+# provider bump needs `make deploy`.
 
 version: 2
 

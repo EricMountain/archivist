@@ -384,8 +384,10 @@ but the GitHub Release job failed, re-run just that job.
 
 ### A Dependabot PR is stuck
 
-- **A major update.** These never automerge. Read the changelog, fix what breaks on the
-  PR's branch if needed, and merge it yourself.
+- **A major update** automerges like a minor one once CI is green, so one that's stuck
+  has red CI (below). Majors arrive as individual PRs, outside the weekly group, so a
+  breaking one holds up only itself. Read the changelog, fix what breaks on the PR's
+  branch or in a separate PR, and merge it yourself.
 - **A Terraform update**, of any size. A provider bump only takes effect through
   `make deploy`, so these never automerge. Merge it, then run `make deploy-dev` and
   `make deploy`. Until you do, every Lambda deploy skips with the warning above.
@@ -394,8 +396,8 @@ but the GitHub Release job failed, re-run just that job.
   `tools/test-python-tools.sh` (locally: `make test-tools`, with `python3.14`): the
   geopack and import-tool test suites, `gen-vectors/generate.py` (into a scratch copy;
   it checks every case it writes), and the icon converter on the `vanishing-A` SVGs.
-  It's a smoke test. A pip major stays open like any major: run the affected tool by
-  hand on real input before merging.
+  It's a smoke test, and pip majors automerge on it too; if a tool matters for an
+  upcoming run, try it by hand on real input after a major lands.
 - **Red CI.** It stays open and needs a human; no issue is opened for it. Usually the
   cleanest fix is a separate PR to `main` that makes the update possible (for example a
   `compileSdk` bump a new AndroidX library requires, or taking one awkward library out of
@@ -405,6 +407,6 @@ but the GitHub Release job failed, re-run just that job.
   runs it now. Alternatively push a fix onto the branch; commits a human pushes onto a
   Dependabot branch are never automerged, so merge it yourself once it's green.
 - **"Dependabot cannot open any more pull requests"** in the dependency graph. That
-  ecosystem has reached `open-pull-requests-limit` (5), usually with majors waiting for
-  you. Merge, close, or `@dependabot ignore this major version` some of them; until then
+  ecosystem has reached `open-pull-requests-limit` (5), usually with red-CI majors (or,
+  for Terraform, any update) waiting for you. Merge, close, or `@dependabot ignore this major version` some of them; until then
   no new PR for that ecosystem opens, security updates included.
