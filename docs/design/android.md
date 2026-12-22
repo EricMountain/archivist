@@ -858,8 +858,8 @@ manifests is a user, years later, holding a photo nobody can read.
 ## Build and dependencies
 
 Version catalogs (`gradle/libs.versions.toml`) so Dependabot has one file to update.
-Dependabot groups minor and patch updates per ecosystem (the Gradle wrapper included)
-and automerges them once the required checks are green; majors are always manual. See
+Dependabot groups minor and patch updates per ecosystem (the Gradle wrapper included);
+majors arrive as individual PRs. Both automerge once the required checks are green. See
 `docs/plans/03-automated-updates.md`.
 
 GitHub Actions runs build, unit tests and instrumented tests on a Gradle-managed device

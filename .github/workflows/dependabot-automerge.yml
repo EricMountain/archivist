@@ -1,7 +1,7 @@
 name: Dependabot automerge
 
 # Plan step 3.18 (docs/plans/03-automated-updates.md). Turns on auto-merge for
-# Dependabot's minor/patch PRs, so they merge by themselves once the required checks
+# Dependabot's major/minor/patch PRs, so they merge by themselves once the required checks
 # (backend-ci-ok, android-ci-ok; step 3.17) pass. Auto-merge never bypasses those
 # checks, which is why this must not land before 3.17.
 #
@@ -10,7 +10,8 @@ name: Dependabot automerge
 # merge made with it would land on main without running CI or the deploy. The App's
 # credentials are Dependabot secrets, readable only by Dependabot-triggered runs.
 #
-# Majors stay open for a human. So do Terraform updates, whatever their size: a
+# Majors automerge like minors: CI is the gate, and a major that breaks it stays open
+# with a red check. Terraform updates stay open for a human, whatever their size: a
 # provider bump only takes effect through `make deploy` (D3), so merging one
 # automatically would just leave it unapplied. pip updates do automerge: they only
 # touch the operator tools under tools/, which backend-ci's `tools` job tests.
@@ -39,7 +40,8 @@ jobs:
       - id: app-token
         # Allow-list, not deny-list: an empty or unexpected update-type stays manual.
         if: >-
-          (steps.metadata.outputs.update-type == 'version-update:semver-minor' ||
+          (steps.metadata.outputs.update-type == 'version-update:semver-major' ||
+           steps.metadata.outputs.update-type == 'version-update:semver-minor' ||
            steps.metadata.outputs.update-type == 'version-update:semver-patch') &&
           steps.metadata.outputs.package-ecosystem != 'terraform'
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0

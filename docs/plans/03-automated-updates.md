@@ -631,9 +631,8 @@ checks, auto-merge won't wait for CI.
     be the first to install a new version.
   - `open-pull-requests-limit: 5`.
 - **Groups**: one group per ecosystem, `patterns: ["*"]`, **`update-types: [minor,
-  patch]`**. Majors stay out of the groups and arrive as individual PRs, so a group PR
-  is always safe to automerge, and the automerge rule never has to reason about a
-  group that mixes a major with patches.
+  patch]`**. Majors stay out of the groups and arrive as individual PRs, so a major
+  that breaks CI holds up only itself, not the week's minor/patch group.
 - `@aws-sdk/*`: a bump changes nothing deployed, because `scripts/build.mjs` leaves them
   external and the runtime supplies its own. They can stay in the npm group, and 3.21
   will correctly find nothing to deploy.
@@ -647,15 +646,17 @@ checks, auto-merge won't wait for CI.
     `AUTOMERGE_APP_PRIVATE_KEY` from the Dependabot secrets (3.6), scoped to this repo.
   - Run `gh pr merge --auto --squash "$PR_URL"` with `GH_TOKEN` set to **that App
     token, not `github.token`** (D4: otherwise the merge starts nothing on `main`).
-    Only do this when `update-type` isn't `version-update:semver-major` **and** the
-    ecosystem isn't `terraform`. A provider bump needs a human `make deploy` anyway
+    Do this for any `update-type` (major, minor or patch; an empty one stays manual)
+    unless the ecosystem is `terraform`. *(Revised 2026-12-12: majors originally stayed
+    manual; they now automerge, with CI as the only gate.)* A provider bump needs a human `make deploy` anyway
     (D3), so merging it automatically would only leave it sitting unapplied.
   - `--squash`, because 3.7 allows no other merge method.
 - Delete `renovate.json`, and remove its mention from 2.16's `STATUS.md` row.
 
 **Done when.** The first Saturday run opens one grouped minor/patch PR per ecosystem
 that has updates. Those PRs merge on their own once both required checks are green, and
-**each merge starts a `backend-ci` run on `main`**. A major or Terraform PR stays open.
+**each merge starts a `backend-ci` run on `main`**. A green major PR merges the same
+way; a Terraform PR stays open.
 The repo's Insights → Dependency graph → Dependabot tab shows every ecosystem checked
 with no errors.
 
@@ -856,8 +857,7 @@ it rather than opening another.
   3.13–3.14, 3.17 and 3.19's cleanup), rewritten as a verified runbook once every
   command has actually been run. Plus pausing (the two variables), rollback (3.21),
   "the deploy skipped on pending infrastructure, now what", the "`main` is always
-  releasable" rule (D2), and "a Dependabot PR is stuck": a major, a Terraform bump, or
-  red CI.
+  releasable" rule (D2), and "a Dependabot PR is stuck": a Terraform bump or red CI.
 - `docs/design/android.md` "CI and release, as built": the `play` environment, the
   weekly release, and the immutable GitHub Release per version.
 - `docs/ops/android-release.md`: a hand-pushed tag now also creates a GitHub Release,
