@@ -12,7 +12,7 @@
     "typecheck": "tsc -p src/core --noEmit && tsc -p src/lambda --noEmit"
   },
   "devDependencies": {
-    "@types/aws-lambda": "^8.10.165",
+    "@types/aws-lambda": "^8.10.166",
     "@types/node": "^22.20.8",
     "esbuild": "^0.28.2",
     "typescript": "^7.1.2",
