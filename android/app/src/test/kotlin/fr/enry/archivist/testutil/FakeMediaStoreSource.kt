@@ -29,8 +29,9 @@ class FakeMediaStoreSource : MediaStoreSource {
         content: ByteArray,
         dateAdded: Long = 0L,
         dateTakenMs: Long? = null,
+        dateModified: Long = 0L,
     ) {
-        val file = DeviceMediaFile(contentUri, displayName, bucketId, content.size.toLong(), 0L, dateAdded, dateTakenMs, "image/jpeg")
+        val file = DeviceMediaFile(contentUri, displayName, bucketId, content.size.toLong(), dateModified, dateAdded, dateTakenMs, "image/jpeg")
         filesByBucket.getOrPut(bucketId) { mutableListOf() }.add(file)
         contentByUri[contentUri] = content
         val existingIndex = folders.indexOfFirst { it.bucketId == bucketId }
@@ -45,9 +46,9 @@ class FakeMediaStoreSource : MediaStoreSource {
 
     override suspend fun listFiles(
         bucketId: String,
-        addedAfterEpochSec: Long?,
+        arrivedAfterEpochSec: Long?,
     ): List<DeviceMediaFile> =
-        filesByBucket[bucketId].orEmpty().filter { addedAfterEpochSec == null || it.dateAdded > addedAfterEpochSec }
+        filesByBucket[bucketId].orEmpty().filter { arrivedAfterEpochSec == null || it.arrivedAt > arrivedAfterEpochSec }
 
     override suspend fun filesByUri(contentUris: List<String>): List<DeviceMediaFile> =
         filesByBucket.values.flatten().filter { it.contentUri in contentUris }

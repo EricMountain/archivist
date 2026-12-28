@@ -61,14 +61,15 @@ class Scanner
 
             var queued = 0
             for (folder in folders) {
-                // Taken before listing, minus a second of slack for DATE_ADDED's
-                // granularity, so nothing added mid-scan can fall behind the cutoff.
+                // Taken before listing, minus a second of slack: MediaStore's dates are
+                // whole seconds, and a camera publishes a file a moment after its last
+                // write. So nothing arriving mid-scan can fall behind the cutoff.
                 val scanStartedAt = Instant.now().epochSecond - 1
                 var allHashed = true
                 for (file in mediaStoreSource.listFiles(folder.folderUri, folder.skipBeforeEpochSec)) {
                     if (uploadQueueDao.getByLocalUri(file.contentUri) != null) continue
                     // Predates the folder's last pause -- not new, don't re-queue it.
-                    if (folder.skipBeforeEpochSec?.let { file.dateAdded <= it } == true) continue
+                    if (folder.skipBeforeEpochSec?.let { file.arrivedAt <= it } == true) continue
 
                     val contentHash =
                         runCatching { hash(hashSecret, file) }.getOrNull() ?: run {
