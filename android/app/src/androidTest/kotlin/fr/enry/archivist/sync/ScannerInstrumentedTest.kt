@@ -106,4 +106,31 @@ class ScannerInstrumentedTest {
             assertEquals(0, second)
             assertEquals(1, db.uploadQueueDao().observeAll().first().size)
         }
+
+    /** The camera's sequence for a video: `DATE_ADDED` is when recording starts, but the
+     * file only becomes visible when it ends. A scan in between must not lose it. */
+    @Test
+    fun aFilePublishedAfterAScanThatRanWhileItWasPendingIsStillQueued() =
+        runBlocking {
+            val first = MediaStoreFixtures.insertJpeg(context, "scanner_instrumented_before_${System.nanoTime()}.jpg")
+            inserted += first
+            db.folderSelectionDao().upsert(
+                FolderSelectionEntity(first.bucketId, "ArchivistTest", enabled = true, addedAt = Instant.now().toString()),
+            )
+            scanner.scan().getOrThrow()
+
+            var queuedWhilePending = -1
+            val recorded =
+                MediaStoreFixtures.insertJpeg(context, "scanner_instrumented_pending_${System.nanoTime()}.jpg", width = 80) {
+                    // Past DATE_ADDED's one-second granularity and Scanner's own slack.
+                    Thread.sleep(4_000)
+                    queuedWhilePending = runBlocking { scanner.scan().getOrThrow() }
+                    Thread.sleep(2_000)
+                }
+            inserted += recorded
+
+            assertEquals(0, queuedWhilePending)
+            assertEquals(1, scanner.scan().getOrThrow())
+            assertNotNull(db.uploadQueueDao().getByLocalUri(recorded.contentUri))
+        }
 }

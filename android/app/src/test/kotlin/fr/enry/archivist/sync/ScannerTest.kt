@@ -137,6 +137,22 @@ class ScannerTest {
         }
 
     @Test
+    fun `a video still recording during a scan is queued by the next one`() =
+        runTest {
+            selectFolder("camera", "Camera")
+            // MediaStore hides the video until recording ends, so this scan can't see it,
+            // yet it moves the cutoff past the recording's start (DATE_ADDED).
+            scanner.scan().getOrThrow()
+            val cutoff = db.folderSelectionDao().getByFolderUri("camera")!!.skipBeforeEpochSec!!
+            mediaStoreSource.addFile(
+                "camera", "Camera", "content://media/1", "VID_1.mp4", byteArrayOf(1),
+                dateAdded = cutoff - 15, dateModified = cutoff + 45,
+            )
+
+            assertEquals(1, scanner.scan().getOrThrow())
+        }
+
+    @Test
     fun `an unselected folder's files are never queued`() =
         runTest {
             mediaStoreSource.addFile("screenshots", "Screenshots", "content://media/1", "shot.png", byteArrayOf(9))

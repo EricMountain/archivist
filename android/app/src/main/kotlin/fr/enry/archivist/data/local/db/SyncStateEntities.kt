@@ -19,8 +19,8 @@ data class FolderSelectionEntity(
     val displayName: String,
     val enabled: Boolean,
     val addedAt: String,
-    /** Where the last complete scan of this folder started (`MediaStore` `DATE_ADDED`,
-     * epoch seconds): files added at or before it were already considered then, so a
+    /** When the last complete scan of this folder started, epoch seconds, compared with
+     * `DeviceMediaFile.arrivedAt`: files that arrived by then were already considered, so a
      * later scan — e.g. after the folder is switched off and on — skips them rather than
      * re-queuing what was cancelled or already handled. `null` means never fully
      * scanned (or a forced rescan): everything is a candidate. */

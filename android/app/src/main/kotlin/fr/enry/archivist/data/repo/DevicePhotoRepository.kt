@@ -73,7 +73,7 @@ class DevicePhotoRepository
             val found = LinkedHashMap<String, DeviceMediaFile>()
             for (folder in folders.values.filter { it.enabled }) {
                 val cutoff = maxOf(folder.addedAtEpochSec(), folder.skipBeforeEpochSec ?: 0L)
-                mediaStoreSource.listFiles(folder.folderUri, addedAfterEpochSec = cutoff).forEach { found[it.contentUri] = it }
+                mediaStoreSource.listFiles(folder.folderUri, arrivedAfterEpochSec = cutoff).forEach { found[it.contentUri] = it }
             }
             // Files a scan has already been past (queued while the app was closed, say),
             // and rows shown now, which may have been deleted from the phone since.
@@ -103,7 +103,7 @@ class DevicePhotoRepository
             return when (queued?.state) {
                 // Same rule as Scanner: what a complete scan went past and didn't keep was
                 // cancelled, or is a copy of something else.
-                null -> folder.enabled && file.dateAdded > (folder.skipBeforeEpochSec ?: -1L)
+                null -> folder.enabled && file.arrivedAt > (folder.skipBeforeEpochSec ?: -1L)
                 UploadState.FAILED -> false
                 // Kept only until PhotoRepository.syncFinishedUploads has its server row.
                 UploadState.DONE -> alreadyShown && queued.photoId != null

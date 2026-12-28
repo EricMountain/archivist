@@ -72,13 +72,17 @@ class AndroidMediaStoreSource
 
         override suspend fun listFiles(
             bucketId: String,
-            addedAfterEpochSec: Long?,
+            arrivedAfterEpochSec: Long?,
         ): List<DeviceMediaFile> {
             val bucket = "$baseSelection AND ${MediaStore.Files.FileColumns.BUCKET_ID} = ?"
-            return if (addedAfterEpochSec == null) {
+            return if (arrivedAfterEpochSec == null) {
                 queryFiles(bucket, baseSelectionArgs + bucketId)
             } else {
-                queryFiles("$bucket AND ${MediaStore.Files.FileColumns.DATE_ADDED} > $addedAfterEpochSec", baseSelectionArgs + bucketId)
+                // DeviceMediaFile.arrivedAt, in SQL.
+                val arrived =
+                    "(${MediaStore.Files.FileColumns.DATE_ADDED} > $arrivedAfterEpochSec" +
+                        " OR ${MediaStore.Files.FileColumns.DATE_MODIFIED} > $arrivedAfterEpochSec)"
+                queryFiles("$bucket AND $arrived", baseSelectionArgs + bucketId)
             }
         }
 

@@ -437,6 +437,14 @@ before that, has no hash secret and finds nothing; it used to be the only one). 
 scan only runs when its uploads could. Skipped (but re-armed) while uploads are paused —
 resuming scans once — or without media permission. A force-stopped app gets no triggers
 until next opened.
+
+Each folder keeps a cutoff, the start of its last complete scan, so cancelled files and
+duplicates aren't considered again. A file is past it only if **both** `DATE_ADDED` and
+`DATE_MODIFIED` are (`DeviceMediaFile.arrivedAt`). `DATE_ADDED` alone loses videos: it is
+when recording *started*, and the file is hidden (`IS_PENDING`) until recording ends, so a
+scan in between misses it and moves the cutoff beyond it. Holding the cutoff back while
+anything is pending isn't an option: cameras leave empty pending files behind for days.
+
 Encryption is CPU-heavy enough to be noticeable on
 battery, so "only while charging" should be genuinely offered rather than buried.
 

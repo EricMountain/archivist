@@ -114,6 +114,18 @@ class DevicePhotoRepositoryTest {
         }
 
     @Test
+    fun `a video that was still recording during the last scan shows`() =
+        runTest {
+            selectCamera(skipBefore = selectedSec + 20)
+            media.addFile(
+                "camera", "Camera", "uri1", "1.mp4", byteArrayOf(1),
+                dateAdded = selectedSec + 5, dateModified = selectedSec + 65,
+            )
+            repository.refresh()
+            assertEquals(setOf("uri1"), shown())
+        }
+
+    @Test
     fun `a file deleted from the phone goes`() =
         runTest {
             selectCamera()

@@ -29,7 +29,14 @@ data class DeviceMediaFile(
     val mime: String? = null,
     val width: Int = 0,
     val height: Int = 0,
-)
+) {
+    /** When the file was last known to be incomplete, epoch seconds: what a scan cutoff has
+     * to be compared with. [dateAdded] alone is too early for a video. The camera inserts
+     * the row when recording *starts*, and MediaStore hides it (`IS_PENDING`) until the
+     * recording ends, so a scan in between can't see it but does move the cutoff past
+     * [dateAdded]. [dateModified] is the last write, just before the file becomes visible. */
+    val arrivedAt: Long get() = maxOf(dateAdded, dateModified)
+}
 
 /**
  * What [MediaStoreSource.requestDelete] produced — plan step 2.13's "remove from both".
@@ -60,10 +67,10 @@ sealed interface MediaDeleteOutcome {
 interface MediaStoreSource {
     suspend fun listFolders(): List<DeviceFolder>
 
-    /** With [addedAfterEpochSec], only files whose `DATE_ADDED` is later than it. */
+    /** With [arrivedAfterEpochSec], only files whose [DeviceMediaFile.arrivedAt] is later than it. */
     suspend fun listFiles(
         bucketId: String,
-        addedAfterEpochSec: Long? = null,
+        arrivedAfterEpochSec: Long? = null,
     ): List<DeviceMediaFile>
 
     /** MediaStore's current row for each of [contentUris] it still has. */

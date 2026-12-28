@@ -25,12 +25,16 @@ object MediaStoreFixtures {
     /** Inserts a solid-colour JPEG under `Pictures/ArchivistTest` and reads back the
      * `BUCKET_ID` `MediaStore` derived for it — [fr.enry.archivist.sync.MediaStoreSource.listFiles]
      * is keyed by that, not by path, so a caller can't just compute it from the
-     * `RELATIVE_PATH` it requested. */
+     * `RELATIVE_PATH` it requested.
+     *
+     * With [whilePending], inserts the way a camera records a video: the row exists as
+     * `IS_PENDING` first, [whilePending] runs, then the bytes are written and it's published. */
     fun insertJpeg(
         context: Context,
         displayName: String,
         width: Int = 64,
         height: Int = 48,
+        whilePending: (() -> Unit)? = null,
     ): InsertedMedia {
         val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
         bitmap.eraseColor(Color.RED)
@@ -41,10 +45,12 @@ object MediaStoreFixtures {
                 put(MediaStore.Images.Media.DISPLAY_NAME, displayName)
                 put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
                 put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/ArchivistTest")
+                if (whilePending != null) put(MediaStore.Images.Media.IS_PENDING, 1)
             }
         val uri =
             resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
                 ?: error("MediaStore insert failed for $displayName")
+        whilePending?.invoke()
 
         var byteCount = 0
         resolver.openOutputStream(uri)?.use { out ->
@@ -54,6 +60,9 @@ object MediaStoreFixtures {
             out.write(bytes)
         } ?: error("no output stream for $uri")
         bitmap.recycle()
+        if (whilePending != null) {
+            resolver.update(uri, ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) }, null, null)
+        }
 
         val id = ContentUris.parseId(uri)
         val bucketId =
