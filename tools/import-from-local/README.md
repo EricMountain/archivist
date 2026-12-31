@@ -625,6 +625,42 @@ the encrypted EXIF):
 * `not on the server` lists files no photo holds (not uploaded yet, or uploaded
   edited); `local file gone` lines whose file has moved since.
 
+## Downloading originals to a local directory
+
+`download_originals.py` syncs every live photo's originals (all renditions: RAW, JPEG,
+video, edited copies), decrypted, into a local directory, fetching only what isn't
+there yet:
+
+```sh
+.venv/bin/python3 download_originals.py \
+  --host photos.example.com \
+  --username someone@example.com \
+  --dest /path/to/local/photos \
+  --dry-run          # lists what it would download, and the total size
+# then the same without --dry-run; --cached skips re-reading every photo's details
+```
+
+* **What counts as already there:** a file anywhere under `--dest` whose size and
+  `contentHash` are the stored original's, whatever its name or directory. So `--dest`
+  can be a directory you imported from. Dates aren't compared: a copy often changes them,
+  and the hash is conclusive. Same-size files are hashed on each run, from local disk.
+* **S3 is only read to download.** The comparison uses the API's records, and a dry run
+  makes no request for any original, so nothing already there has its access tier reset
+  ("Archive tiers" above). Each file that is downloaded does move back to Frequent Access.
+* **Never overwrites or deletes.** Different content at a photo's path (edited locally, or
+  replaced on the server with `--rotate`) is reported as a `CONFLICT` and left alone: move
+  the local file away to get the server's. Photos trashed on the server aren't downloaded,
+  and their local copies stay.
+* Files land at `<dest>/<server path>`, with the modification time set to `takenAt`, and
+  only once their decrypted content has matched `contentHash`. An interrupted run is
+  continued by re-running it. A killed one can leave a `.archivist-download-*` directory
+  in `--dest`, which is safe to delete.
+* **`--cached`** reuses the details cached by the last run (see "Local caching"), looking
+  up only new photos. It misses a rendition added to, or replaced on, a known photo, so
+  use it right after a dry run rather than routinely.
+* `--limit N` downloads at most N files. `--dest` must exist, so that an unmounted drive
+  doesn't mean downloading everything. Needs the recovery code.
+
 ## Looking up coordinates
 
 `geocode.py` prints the cities500 entry for a pair of coordinates, using the same
