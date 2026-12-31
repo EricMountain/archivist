@@ -874,17 +874,20 @@ def _coords_from_blob(blob: dict):
     return float(lat), float(lon), float(alt) if isinstance(alt, (int, float)) else None
 
 
-def _download_original(ctx: LocationContext, photo_id: str, dek: bytes, rendition: dict, ext: str, workdir: str):
-    """Downloads and decrypts the primary original into `workdir`; returns (path, bytes
-    downloaded). A chunked JPEG fetches only its first ciphertext segment. Raises
-    ArchivedOriginal when S3 refuses the GET because of the object's archive tier."""
+def download_original(download, photo_id: str, dek: bytes, rendition: dict, ext: str, workdir: str, *,
+                      whole: bool = False):
+    """Downloads and decrypts one original into `workdir`; returns (path, bytes
+    downloaded). A chunked JPEG fetches only its first ciphertext segment, enough for
+    its EXIF, unless `whole` (download_originals.py, which keeps the file). `download`
+    is LocationContext.download's callable. Raises ArchivedOriginal when S3 refuses the
+    GET because of the object's archive tier."""
     aad = cf.aad(photo_id, cf.object_ref_rendition(rendition["renditionId"]))
     ct_path = os.path.join(workdir, "original.enc")
     plain_path = os.path.join(workdir, f"original.{ext}")
     chunk = rendition.get("encChunkSize") or 0
-    first_segment_only = bool(chunk) and ext in FIRST_SEGMENT_EXTS and rendition["bytes"] > cf.SEGMENT
+    first_segment_only = not whole and bool(chunk) and ext in FIRST_SEGMENT_EXTS and rendition["bytes"] > cf.SEGMENT
     try:
-        n = ctx.download(rendition["s3Key"], ct_path, (0, cf.SEGMENT - 1) if first_segment_only else None)
+        n = download(rendition["s3Key"], ct_path, (0, cf.SEGMENT - 1) if first_segment_only else None)
     except ApiError as e:
         if _is_archive_refusal(e):
             raise ArchivedOriginal(f"HTTP {e.status} InvalidObjectState") from None
@@ -1023,7 +1026,8 @@ def _locate_one(ctx: LocationContext, photo_id: str, listing: dict | None) -> Lo
             out.coord_source = COORD_DOWNLOAD
             with tempfile.TemporaryDirectory(prefix="archivist-location-") as workdir:
                 try:
-                    path, out.bytes_downloaded = _download_original(ctx, photo_id, dek, primary, ext, workdir)
+                    path, out.bytes_downloaded = download_original(
+                        ctx.download, photo_id, dek, primary, ext, workdir)
                 except ArchivedOriginal as e:
                     out.kind = ARCHIVED
                     out.original_via = VIA_ARCHIVED
