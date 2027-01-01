@@ -13,7 +13,16 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import crypto_format as cf
 import download_originals as dl
 import library_cache
-from test_modify_media import FakeApi, FakeDownloads, _Enrolled
+from PIL import Image
+from test_modify_media import FakeApi, FakeDownloads, _Enrolled, _jpeg
+
+
+class FakeViewer:
+    def __init__(self):
+        self.shown = []
+
+    def display(self, data, columns):
+        self.shown.append(Image.open(io.BytesIO(data)))
 
 
 class DownloadOriginals(unittest.TestCase):
@@ -26,6 +35,22 @@ class DownloadOriginals(unittest.TestCase):
         os.mkdir(self.dest)
         self.api = FakeApi()
         self.downloads = FakeDownloads(self.api)
+        self.viewer = FakeViewer()
+        self.thumb_calls = []
+
+    def download_thumb(self, key, dest):
+        self.thumb_calls.append(key)
+        with open(dest, "wb") as f:
+            f.write(self.api.media[key])
+
+    def add_thumb(self, photo_id, colour, size=1024):
+        buf = io.BytesIO()
+        Image.new("RGB", (size, size // 2), colour).save(buf, "WEBP")
+        enc = cf.encrypt_object(self.api.deks[photo_id], cf.aad(photo_id, cf.object_ref_thumbnail(size)),
+                                buf.getvalue(), 0)
+        key = f"th/{photo_id}/{size}"
+        self.api.media[key] = enc.ciphertext
+        self.api.details[photo_id]["meta"].setdefault("thumbs", {})[str(size)] = {"key": key, "iv": dl_b64(enc.iv)}
 
     def run_sync(self, *extra):
         args = dl.build_parser().parse_args(
@@ -33,7 +58,8 @@ class DownloadOriginals(unittest.TestCase):
         out = io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
             rc = dl.sync_main(self.api, args, progress=lambda m: None, enroll_fn=lambda api, code: _Enrolled(),
-                              download=self.downloads, read_recovery=lambda: "unused")
+                              download=self.downloads, read_recovery=lambda: "unused",
+                              download_thumb=self.download_thumb, viewer=self.viewer)
         self.out = out.getvalue()
         return rc
 
@@ -88,6 +114,32 @@ class DownloadOriginals(unittest.TestCase):
         self.assertEqual(self.downloads.calls, [])
         self.assertEqual(self.read("dir/P1.jpg"), b"two")
         self.assertIn("CONFLICT  dir/P1.jpg", self.out)
+        self.assertEqual(self.viewer.shown, [])  # only with --show-conflicts
+
+    def test_conflict_shows_both_sides_without_reading_the_original(self):
+        self.api.add("P1", original=b"one")
+        self.add_thumb("P1", (255, 0, 0), 256)
+        self.add_thumb("P1", (255, 0, 0), 1024)
+        self.write("dir/P1.jpg", _jpeg())  # (10, 120, 200)
+        self.assertEqual(self.run_sync("--dry-run", "--show-conflicts"), 0)
+        self.assertEqual(self.downloads.calls, [])
+        self.assertEqual(self.thumb_calls, ["th/P1/1024"])
+        (sheet,) = self.viewer.shown
+        self.assertEqual(sheet.width, 1024)
+        local, server = sheet.getpixel((256, 256)), sheet.getpixel((768, 256))
+        self.assertGreater(local[2], 150)
+        self.assertGreater(server[0], 200)
+        self.assertLess(server[2], 50)
+        self.assertNotIn("no local preview", self.out)
+        self.assertNotIn("no server preview", self.out)
+
+    def test_a_side_that_cannot_be_shown_is_said_and_harmless(self):
+        self.api.add("P1", original=b"one")
+        self.write("dir/P1.jpg", b"not an image")
+        self.assertEqual(self.run_sync("--show-conflicts"), 0)
+        self.assertEqual(len(self.viewer.shown), 1)
+        self.assertIn("no local preview", self.out)
+        self.assertIn("no server preview: ValueError: it has no thumbnail", self.out)
 
     def test_same_name_different_photo_elsewhere_still_downloads(self):
         self.api.add("P1", original=b"one")

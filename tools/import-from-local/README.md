@@ -658,9 +658,9 @@ there yet:
   makes no request for any original, so nothing already there has its access tier reset
   ("Archive tiers" above). Each file that is downloaded does move back to Frequent Access.
 * **Never overwrites or deletes.** Different content at a photo's path (edited locally, or
-  replaced on the server with `--rotate`) is reported as a `CONFLICT` and left alone: move
-  the local file away to get the server's. Photos trashed on the server aren't downloaded,
-  and their local copies stay.
+  replaced on the server with `--rotate`) is reported as a `CONFLICT` and left alone; see
+  "Resolving a conflict" below. `--show-conflicts` shows both sides of each. Photos
+  trashed on the server aren't downloaded, and their local copies stay.
 * Files land at `<dest>/<server path>`, with the modification time set to `takenAt`, and
   only once their decrypted content has matched `contentHash`. An interrupted run is
   continued by re-running it. A killed one can leave a `.archivist-download-*` directory
@@ -670,6 +670,31 @@ there yet:
   use it right after a dry run rather than routinely.
 * `--limit N` downloads at most N files. `--dest` must exist, so that an unmounted drive
   doesn't mean downloading everything. Needs the recovery code.
+
+### Resolving a conflict
+
+`resolve_conflict.py` settles one photo's conflict, by the photoId in the `CONFLICT` line:
+
+```sh
+.venv/bin/python3 resolve_conflict.py show \
+  --host photos.example.com --username someone@example.com \
+  --dest /path/to/local/photos --photo-id 01K5A2QB3HN7WYP2GKD4RVXM8C
+# then one of these, a dry run until you add --execute:
+.venv/bin/python3 resolve_conflict.py upload ...     # the local file wins
+.venv/bin/python3 resolve_conflict.py download ...   # the server's original wins
+```
+
+* **`show`** displays both side by side, inline in iTerm2, else in Preview (`--viewer`). The
+  server's side is its stored thumbnail, so looking doesn't touch the original's access
+  tier; for a RAW or other secondary version that is the photo's main version.
+* **`upload`** replaces the stored original with the local file, and the thumbnails if it is
+  the photo's main version. `takenAt`, place, notes and the stored EXIF are kept as they
+  are, and so is a video's preview clip. **Treat it as irreversible:** S3 keeps the old
+  object for a while, but the record holding its decryption IV is overwritten. With `stripLocationOnUpload` on, it refuses a file
+  that has GPS, or that it can't check (RAW).
+* **`download`** replaces the local file with the server's original. The local file goes to
+  the Trash, once the download is verified.
+* If several of the photo's versions conflict, add `--path` with the server path to pick one.
 
 ## Looking up coordinates
 

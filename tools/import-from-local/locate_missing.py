@@ -862,6 +862,27 @@ def split_at_biggest_gap(cl: list[Item]) -> tuple[list[Item], list[Item]]:
 # --- Display ------------------------------------------------------------------------
 
 
+def contact_sheet(tiles: list, cols: int, tile: int = 256) -> bytes:
+    """(PIL image no larger than `tile`, caption) pairs laid out `cols` wide, as JPEG bytes."""
+    from PIL import Image, ImageDraw, ImageFont
+
+    cap = 22
+    rows = math.ceil(len(tiles) / cols)
+    sheet = Image.new("RGB", (cols * tile, rows * (tile + cap)), (20, 20, 20))
+    draw = ImageDraw.Draw(sheet)
+    try:
+        font = ImageFont.load_default(size=16)
+    except TypeError:
+        font = ImageFont.load_default()
+    for k, (th, caption) in enumerate(tiles):
+        x, y = (k % cols) * tile, (k // cols) * (tile + cap)
+        sheet.paste(th, (x + (tile - th.width) // 2, y + (tile - th.height) // 2))
+        draw.text((x + 4, y + tile + 2), caption, fill=(235, 235, 235), font=font)
+    buf = io.BytesIO()
+    sheet.save(buf, "JPEG", quality=80)
+    return buf.getvalue()
+
+
 class Viewer:
     def __init__(self, mode: str, source: str, thumb_dir: str):
         self.source, self.thumb_dir = source, thumb_dir
@@ -905,10 +926,15 @@ class Viewer:
         if self.mode == "none" or not tiles:
             return
         cols = min(cols, len(tiles))
-        data = self.render(tiles, cols)
+        self.display(self.render(tiles, cols), 30 * cols)
+
+    def display(self, data: bytes, columns: int) -> None:
+        """One JPEG, inline at up to `columns` wide, or opened in Preview."""
+        if self.mode == "none":
+            return
         if self.mode == "inline":
             term = shutil.get_terminal_size((120, 40)).columns
-            width = min(term - 2, 30 * cols)
+            width = min(term - 2, columns)
             seq = (f"\x1b]1337;File=inline=1;size={len(data)};width={width};preserveAspectRatio=1:"
                    + base64.b64encode(data).decode() + "\x07")
             if os.environ.get("TMUX"):
@@ -924,24 +950,7 @@ class Viewer:
 
     def render(self, tiles: list[tuple[Item, str]], cols: int) -> bytes:
         """The contact sheet as JPEG bytes."""
-        from PIL import Image, ImageDraw, ImageFont
-
-        tile, cap = 256, 22
-        rows = math.ceil(len(tiles) / cols)
-        sheet = Image.new("RGB", (cols * tile, rows * (tile + cap)), (20, 20, 20))
-        draw = ImageDraw.Draw(sheet)
-        try:
-            font = ImageFont.load_default(size=16)
-        except TypeError:
-            font = ImageFont.load_default()
-        for k, (it, caption) in enumerate(tiles):
-            th = self.thumb(it)
-            x, y = (k % cols) * tile, (k // cols) * (tile + cap)
-            sheet.paste(th, (x + (tile - th.width) // 2, y + (tile - th.height) // 2))
-            draw.text((x + 4, y + tile + 2), caption + (" ▶" if it.is_video else ""), fill=(235, 235, 235), font=font)
-        buf = io.BytesIO()
-        sheet.save(buf, "JPEG", quality=80)
-        return buf.getvalue()
+        return contact_sheet([(self.thumb(it), caption + (" ▶" if it.is_video else "")) for it, caption in tiles], cols)
 
     def show_cluster(self, cl: list[Item], max_tiles: int = 12) -> None:
         self.show([(it, it.t.strftime("%Y-%m-%d %H:%M")) for it in _spread(cl, max_tiles)])
