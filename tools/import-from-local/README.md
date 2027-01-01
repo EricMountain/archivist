@@ -13,11 +13,21 @@ tags between them. See "What this handles" below for exactly what that shaped.
 
 ## Setup
 
+With [direnv](https://direnv.net), run `direnv allow` once at the repo root: its `.envrc`
+makes a venv with everything this tool needs and activates it here too. Type `python3`
+wherever the commands below say `.venv/bin/python3`.
+
+Without direnv:
+
 ```sh
 cd tools/import-from-local
-python3 -m venv .venv
+python3.14 -m venv .venv
 .venv/bin/pip install -r requirements.txt
 ```
+
+Use Python 3.14, not whatever `python3` happens to be: tink 1.16.1 has no wheel for 3.15,
+so pip falls back to building it from source and asks for Bazel. If you see a Bazel error,
+the venv has the wrong Python; don't install Bazel.
 
 ## Before running it
 
