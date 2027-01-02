@@ -204,6 +204,32 @@ class ChecksumVector(unittest.TestCase):
             self.assertEqual(ok, expect_accept, sub["label"])
 
 
+class NoteVectors(unittest.TestCase):
+    def test_note_cases(self):
+        cases = {c["case"]: c for c in _load_manifest()["cases"]}
+        case = cases[26]
+        dek, iv, photo_id = bytes.fromhex(case["dek"]), bytes.fromhex(case["iv"]), case["aad"].split(":")[2]
+        self.assertEqual(cf.aad(photo_id, cf.object_ref_note()).decode(), case["aad"])
+        self.assertEqual(cf.pad_note(case["text"]).hex(), case["paddedHex"])
+        self.assertEqual(cf.decrypt_note(dek, photo_id, iv, _cipher_bytes(case)), case["text"])
+        with self.assertRaises(Exception):
+            cf.whole_object_decrypt(bytes.fromhex(cases[27]["dek"]), bytes.fromhex(cases[27]["iv"]),
+                                    cases[27]["aad"].encode(), _cipher_bytes(cases[27]))
+        with self.assertRaises(ValueError):
+            cf.decrypt_note(bytes.fromhex(cases[28]["dek"]), photo_id, bytes.fromhex(cases[28]["iv"]),
+                            _cipher_bytes(cases[28]))
+
+    def test_padding_edges(self):
+        for n in (1, 31, 32, 2000):
+            padded = cf.pad_note("x" * n)
+            self.assertEqual(len(padded) % 32, 0)
+            self.assertEqual(cf.unpad_note(padded), "x" * n)
+        self.assertEqual(cf.pad_note("e\u0301"), cf.pad_note("\u00e9"))
+        for bad in ("", "x" * 2001):
+            with self.assertRaises(ValueError):
+                cf.pad_note(bad)
+
+
 class MemoryParamParsing(unittest.TestCase):
     def test_parses_real_wire_shapes(self):
         # kdfParams.m on the wire is a human string (KdfParamsDto.m: String,

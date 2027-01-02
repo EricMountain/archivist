@@ -273,6 +273,58 @@ def _encode_image(im: Image.Image, pil_format: str) -> bytes:
 ORIGINAL_REENCODE_QUALITY = 95
 
 
+def replace_original(api, photo_id: str, dek: bytes, hash_secret: bytes, rendition: dict, plain: bytes,
+                     width: int, height: int) -> None:
+    """Replaces one rendition's stored bytes (POST .../replace, then the S3 PUT).
+
+    The POST already points the record at the new bytes (hash, IV, size), so if the PUT
+    then fails the old object in S3 can't be decrypted any more. In that case the record
+    is put back to what it was, which makes it match the old object again."""
+    rid = rendition["renditionId"]
+    enc = cf.encrypt_object(dek, cf.aad(photo_id, cf.object_ref_rendition(rid)), plain,
+                            cf.choose_chunk_size(len(plain)))
+    body = {
+        "contentHash": cf.content_hash(hash_secret, plain),
+        "plainBytes": len(plain),
+        "bytes": len(enc.ciphertext),
+        "mime": rendition["mime"],
+        "width": width,
+        "height": height,
+        "encChunkSize": enc.chunk_size,
+    }
+    if enc.iv is not None:
+        body["encIv"] = b64(enc.iv)
+    resp = api.post_rendition_replace(photo_id, rid, body)
+    if resp is None:
+        raise RuntimeError("the server no longer has this rendition")
+    try:
+        put_bytes(resp["uploadUrl"], rendition["mime"], enc.ciphertext)
+    except BaseException as e:  # Ctrl-C included: the record must not stay ahead of the bytes
+        old = {k: rendition[k] for k in (
+            "contentHash", "plainBytes", "bytes", "mime", "width", "height", "encChunkSize", "encIv")
+            if rendition.get(k) is not None}
+        try:
+            api.post_rendition_replace(photo_id, rid, old)
+        except Exception as undo:
+            raise RuntimeError(
+                f"the upload failed ({e!r}) and so did restoring the server's record ({undo!r}): this original "
+                f"can't be decrypted until its record is restored to {json.dumps(old)}") from e
+        raise
+
+
+def upload_thumbs(api, photo_id: str, dek: bytes, new_thumbs: list) -> None:
+    encrypted = {t.size: cf.encrypt_object(dek, cf.aad(photo_id, cf.object_ref_thumbnail(t.size)), t.bytes_, 0)
+                 for t in new_thumbs}
+    descriptors = {str(size): {"bytes": len(enc.ciphertext), "iv": b64(enc.iv)} for size, enc in encrypted.items()}
+    uploads = (api.post_photo_thumbs(photo_id, descriptors) or {}).get("thumbUploads") or {}
+    for size, enc in encrypted.items():
+        url = uploads.get(str(size))
+        if not url:
+            print(f"warning: no presigned URL came back for size {size}, skipping it", file=sys.stderr)
+            continue
+        put_bytes(url, "image/webp", enc.ciphertext)
+
+
 def run_orientation(args) -> int:
     def progress(msg: str) -> None:
         print(msg, file=sys.stderr)
@@ -350,38 +402,11 @@ def run_orientation(args) -> int:
 
     if target_rendition is not None:
         rendition_id = target_rendition["renditionId"]
-        plain_bytes = _encode_image(corrected, source_format)
-        content_hash = cf.content_hash(enrollment.hash_secret, plain_bytes)
-        chunk_size = cf.choose_chunk_size(len(plain_bytes))
-        enc = cf.encrypt_object(dek, cf.aad(photo_id, cf.object_ref_rendition(rendition_id)), plain_bytes, chunk_size)
-        body = {
-            "contentHash": content_hash,
-            "plainBytes": len(plain_bytes),
-            "bytes": len(enc.ciphertext),
-            "mime": target_rendition["mime"],
-            "width": corrected.width,
-            "height": corrected.height,
-            "encChunkSize": enc.chunk_size,
-        }
-        if enc.iv is not None:
-            body["encIv"] = b64(enc.iv)
-        resp = api.post_rendition_replace(photo_id, rendition_id, body)
-        put_bytes(resp["uploadUrl"], target_rendition["mime"], enc.ciphertext)
+        replace_original(api, photo_id, dek, enrollment.hash_secret, target_rendition,
+                         _encode_image(corrected, source_format), corrected.width, corrected.height)
         print(f"Replaced the original ({rendition_id}).")
 
-    encrypted = {
-        t.size: (t, cf.encrypt_object(dek, cf.aad(photo_id, cf.object_ref_thumbnail(t.size)), t.bytes_, 0))
-        for t in new_thumbs
-    }
-    descriptors = {str(size): {"bytes": len(enc.ciphertext), "iv": b64(enc.iv)} for size, (_t, enc) in encrypted.items()}
-    resp = api.post_photo_thumbs(photo_id, descriptors)
-    uploads = resp.get("thumbUploads") or {}
-    for size, (_t, enc) in encrypted.items():
-        url = uploads.get(str(size))
-        if not url:
-            print(f"warning: no presigned URL came back for size {size}, skipping it", file=sys.stderr)
-            continue
-        put_bytes(url, "image/webp", enc.ciphertext)
+    upload_thumbs(api, photo_id, dek, new_thumbs)
 
     print("\nApplied.")
     return 0
@@ -874,17 +899,20 @@ def _coords_from_blob(blob: dict):
     return float(lat), float(lon), float(alt) if isinstance(alt, (int, float)) else None
 
 
-def _download_original(ctx: LocationContext, photo_id: str, dek: bytes, rendition: dict, ext: str, workdir: str):
-    """Downloads and decrypts the primary original into `workdir`; returns (path, bytes
-    downloaded). A chunked JPEG fetches only its first ciphertext segment. Raises
-    ArchivedOriginal when S3 refuses the GET because of the object's archive tier."""
+def download_original(download, photo_id: str, dek: bytes, rendition: dict, ext: str, workdir: str, *,
+                      whole: bool = False):
+    """Downloads and decrypts one original into `workdir`; returns (path, bytes
+    downloaded). A chunked JPEG fetches only its first ciphertext segment, enough for
+    its EXIF, unless `whole` (download_originals.py, which keeps the file). `download`
+    is LocationContext.download's callable. Raises ArchivedOriginal when S3 refuses the
+    GET because of the object's archive tier."""
     aad = cf.aad(photo_id, cf.object_ref_rendition(rendition["renditionId"]))
     ct_path = os.path.join(workdir, "original.enc")
     plain_path = os.path.join(workdir, f"original.{ext}")
     chunk = rendition.get("encChunkSize") or 0
-    first_segment_only = bool(chunk) and ext in FIRST_SEGMENT_EXTS and rendition["bytes"] > cf.SEGMENT
+    first_segment_only = not whole and bool(chunk) and ext in FIRST_SEGMENT_EXTS and rendition["bytes"] > cf.SEGMENT
     try:
-        n = ctx.download(rendition["s3Key"], ct_path, (0, cf.SEGMENT - 1) if first_segment_only else None)
+        n = download(rendition["s3Key"], ct_path, (0, cf.SEGMENT - 1) if first_segment_only else None)
     except ApiError as e:
         if _is_archive_refusal(e):
             raise ArchivedOriginal(f"HTTP {e.status} InvalidObjectState") from None
@@ -1023,7 +1051,8 @@ def _locate_one(ctx: LocationContext, photo_id: str, listing: dict | None) -> Lo
             out.coord_source = COORD_DOWNLOAD
             with tempfile.TemporaryDirectory(prefix="archivist-location-") as workdir:
                 try:
-                    path, out.bytes_downloaded = _download_original(ctx, photo_id, dek, primary, ext, workdir)
+                    path, out.bytes_downloaded = download_original(
+                        ctx.download, photo_id, dek, primary, ext, workdir)
                 except ArchivedOriginal as e:
                     out.kind = ARCHIVED
                     out.original_via = VIA_ARCHIVED

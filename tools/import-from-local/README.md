@@ -13,11 +13,21 @@ tags between them. See "What this handles" below for exactly what that shaped.
 
 ## Setup
 
+With [direnv](https://direnv.net), run `direnv allow` once at the repo root: its `.envrc`
+makes a venv with everything this tool needs and activates it here too. Type `python3`
+wherever the commands below say `.venv/bin/python3`.
+
+Without direnv:
+
 ```sh
 cd tools/import-from-local
-python3 -m venv .venv
+python3.14 -m venv .venv
 .venv/bin/pip install -r requirements.txt
 ```
+
+Use Python 3.14, not whatever `python3` happens to be: tink 1.16.1 has no wheel for 3.15,
+so pip falls back to building it from source and asks for Bazel. If you see a Bazel error,
+the venv has the wrong Python; don't install Bazel.
 
 ## Before running it
 
@@ -144,7 +154,14 @@ The output also shows the asset's `thumbs` (still ladder sizes) and `preview` (t
 
 Matches on *any* rendition's filename, not just the primary, so an asset still
 turns up by its RAW sibling's own name. Same auth as the other two scripts, same
-"nothing here is encrypted, no master key needed" as `dedupe_by_filename.py`.
+"nothing here is encrypted, no master key needed" as `dedupe_by_filename.py` —
+unless you pass `--thumbnail`.
+
+**`--thumbnail`** also shows each match's picture under its details. Thumbnails are
+encrypted, so this one needs the recovery code (`ARCHIVIST_RECOVERY_CODE`, or a
+prompt). It shows inline in iTerm2 (under tmux, that needs `allow-passthrough on`);
+in any other terminal, or when the output is piped, it opens in Preview.
+`--viewer inline`/`--viewer open` forces one or the other.
 
 **If you already have a `photoId`** — `dedupe_by_filename.py`'s own report prints
 one for every candidate — `--photo-id` skips straight to `GET /photos/{photoId}`,
@@ -624,6 +641,107 @@ the encrypted EXIF):
   downloading the original to check.
 * `not on the server` lists files no photo holds (not uploaded yet, or uploaded
   edited); `local file gone` lines whose file has moved since.
+
+## Downloading originals to a local directory
+
+`download_originals.py` syncs every live photo's originals (all renditions: RAW, JPEG,
+video, edited copies), decrypted, into a local directory, fetching only what isn't
+there yet:
+
+```sh
+.venv/bin/python3 download_originals.py \
+  --host photos.example.com \
+  --username someone@example.com \
+  --dest /path/to/local/photos \
+  --dry-run          # lists what it would download, and the total size
+# then the same without --dry-run; --cached skips re-reading every photo's details
+```
+
+* **What counts as already there:** a file anywhere under `--dest` whose size and
+  `contentHash` are the stored original's, whatever its name or directory. So `--dest`
+  can be a directory you imported from. Dates aren't compared: a copy often changes them,
+  and the hash is conclusive. Same-size files are hashed on each run, from local disk.
+* **S3 is only read to download.** The comparison uses the API's records, and a dry run
+  makes no request for any original, so nothing already there has its access tier reset
+  ("Archive tiers" above). Each file that is downloaded does move back to Frequent Access.
+* **Never overwrites or deletes.** Different content at a photo's path (edited locally, or
+  replaced on the server with `--rotate`) is reported as a `CONFLICT` and left alone; see
+  "Resolving a conflict" below. `--show-conflicts` shows both sides of each. Photos
+  trashed on the server aren't downloaded, and their local copies stay.
+* Files land at `<dest>/<server path>`, with the modification time set to `takenAt`, and
+  only once their decrypted content has matched `contentHash`. An interrupted run is
+  continued by re-running it. A killed one can leave a `.archivist-download-*` directory
+  in `--dest`, which is safe to delete.
+* **`--cached`** reuses the details cached by the last run (see "Local caching"), looking
+  up only new photos. It misses a rendition added to, or replaced on, a known photo, so
+  use it right after a dry run rather than routinely.
+* `--limit N` downloads at most N files. `--dest` must exist, so that an unmounted drive
+  doesn't mean downloading everything. Needs the recovery code.
+
+### Resolving a conflict
+
+`resolve_conflict.py` settles one photo's conflict, by the photoId in the `CONFLICT` line:
+
+```sh
+.venv/bin/python3 resolve_conflict.py show \
+  --host photos.example.com --username someone@example.com \
+  --dest /path/to/local/photos --photo-id 01K5A2QB3HN7WYP2GKD4RVXM8C
+# then one of these, a dry run until you add --execute:
+.venv/bin/python3 resolve_conflict.py upload ...     # the local file wins
+.venv/bin/python3 resolve_conflict.py download ...   # the server's original wins
+```
+
+* **`show`** displays both side by side, inline in iTerm2, else in Preview (`--viewer`). The
+  server's side is its stored thumbnail, so looking doesn't touch the original's access
+  tier; for a RAW or other secondary version that is the photo's main version.
+* **`upload`** replaces the stored original with the local file, and the thumbnails if it is
+  the photo's main version. `takenAt`, place, notes and the stored EXIF are kept as they
+  are, and so is a video's preview clip. **Treat it as irreversible:** S3 keeps the old
+  object for a while, but the record holding its decryption IV is overwritten. With `stripLocationOnUpload` on, it refuses a file
+  that has GPS, or that it can't check (RAW).
+* **`download`** replaces the local file with the server's original. The local file goes to
+  the Trash, once the download is verified.
+* If several of the photo's versions conflict, add `--path` with the server path to pick one.
+
+## Generating notes from the photos
+
+`generate_notes.py` describes photos that have no note, using a vision model that runs on
+your Mac, and uploads the results as a separate step. It reads a local copy of the
+library, such as the one `download_originals.py` makes. The images stay on your machine.
+
+It needs Apple silicon and, in the venv, one more package. It isn't in `requirements.txt`
+because it is large and only installs there:
+
+```sh
+pip install mlx-vlm==0.8.6
+```
+
+```sh
+# 1. Describe photos into generated-notes.jsonl. Try a few first, then drop --limit.
+caffeinate -i python3 generate_notes.py generate \
+  --host photos.example.com --username someone@example.com \
+  --source-dir /path/to/local/photos --limit 20
+# 2. Read the file through. Edit any "note"; set it to "" to reject it.
+# 3. See what would be uploaded, then add --execute.
+python3 generate_notes.py upload \
+  --host photos.example.com --username someone@example.com
+```
+
+* **Existing notes are never replaced.** Both steps skip a photo that has a note, or had
+  one that was cleared. The upload also tells the server to refuse if a note has appeared
+  since, so one written on the phone in the meantime is kept.
+* **`generate` changes nothing on the server.** It signs in to learn which photos lack a
+  note and to match them to local files by `contentHash`. Videos, and photos with only a
+  RAW version, are skipped.
+* **It can be interrupted.** Each note is saved as it's made, and a re-run skips photos
+  already in the file, rejected ones included. Delete a line to have it described again.
+  At several seconds a photo, a large library takes hours; `caffeinate -i` keeps the Mac
+  awake.
+* **The file holds your notes unencrypted**, readable only by your user. It's
+  git-ignored. `--notes` puts it elsewhere; use a separate file per instance.
+* `--model` picks another mlx-vlm model. The default,
+  `mlx-community/Qwen2.5-VL-7B-Instruct-8bit`, is about 9 GB, downloaded on first use. Its
+  descriptions can be wrong, so read them before uploading.
 
 ## Looking up coordinates
 

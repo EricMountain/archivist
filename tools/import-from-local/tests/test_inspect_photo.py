@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import base64
 import contextlib
 import io
 import os
@@ -9,6 +10,9 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from PIL import Image
+
+import crypto_format as cf
 import library_cache
 from inspect_photo import (
     find_matches,
@@ -20,6 +24,7 @@ from inspect_photo import (
     matches,
     print_asset,
     refresh_matches,
+    show_thumbnail,
     status_tag,
 )
 
@@ -196,6 +201,46 @@ class PrintAsset(unittest.TestCase):
         text = out.getvalue()
         self.assertIn("[TRASHED]", text)
         self.assertIn("dedupe_by_filename.py", text)
+
+
+class ShowThumbnail(unittest.TestCase):
+    def setUp(self):
+        self.master_key, self.shown = os.urandom(32), []
+        dek = os.urandom(32)
+        buf = io.BytesIO()
+        Image.new("RGB", (1024, 512), (200, 30, 30)).save(buf, "JPEG")
+        enc = cf.encrypt_object(dek, cf.aad("p1", cf.object_ref_thumbnail(1024)), buf.getvalue(), 0)
+        self.objects = {"th/o/p1/1024": enc.ciphertext}
+        b64 = lambda b: base64.b64encode(b).decode()  # noqa: E731
+        self.meta = {
+            "encDek": b64(cf.wrap_key(self.master_key, dek)),
+            "thumbs": {"256": {"key": "th/o/p1/256", "iv": ""},
+                       "1024": {"key": "th/o/p1/1024", "iv": b64(enc.iv)}},
+        }
+
+    def display(self, data, columns):
+        self.shown.append(data)
+
+    def download(self, key, dest):
+        with open(dest, "wb") as f:
+            f.write(self.objects[key])
+
+    def show(self, meta):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            show_thumbnail("p1", meta, self.master_key, self.download, self)
+        return out.getvalue()
+
+    def test_decrypts_and_displays_it(self):
+        self.assertEqual("", self.show(self.meta))
+        with Image.open(io.BytesIO(self.shown[0])) as im:
+            self.assertEqual((512, 256), im.size)
+
+    def test_a_missing_or_undecryptable_one_is_reported_not_raised(self):
+        self.assertIn("it has no thumbnail", self.show({**self.meta, "thumbs": {}}))
+        self.objects["th/o/p1/1024"] = b"\0" * 64
+        self.assertIn("no thumbnail shown", self.show(self.meta))
+        self.assertEqual([], self.shown)
 
 
 class FakeApi:

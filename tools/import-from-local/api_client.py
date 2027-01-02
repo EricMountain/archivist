@@ -389,6 +389,13 @@ class ArchivistApi:
             body["exifIv"] = exif_iv
         return self._request("PUT", f"/photos/{photo_id}/location", body)
 
+    def put_photo_note(self, photo_id: str, enc: str, iv: str, if_rev: int) -> dict | None:
+        """Stores one photo's encrypted note (api.md `PUT /photos/{photoId}/note`).
+        `if_rev` is the `noteRev` the caller read, 0 for a photo that never had a note:
+        anything else on the server is an ApiError 409 and nothing is written. Returns
+        `{noteRev}`; None on 404."""
+        return self._request("PUT", f"/photos/{photo_id}/note", {"note": {"enc": enc, "iv": iv}, "ifRev": if_rev})
+
     def delete_photo(self, photo_id: str, deleted_by: str | None = None) -> None:
         """Trashes the whole asset -- every rendition, not just one -- via the same
         soft-delete `DELETE /photos/{photoId}` route the app's own delete button
@@ -417,17 +424,19 @@ def put_bytes(url: str, content_type: str, data: bytes) -> None:
         raise ApiError(e.code, e.read().decode("utf-8", errors="replace")) from None
 
 
-def download_media(host: str, s3_key: str, dest_path: str, byte_range: tuple[int, int] | None = None) -> int:
+def download_media(host: str, s3_key: str, dest_path: str, byte_range: tuple[int, int] | None = None,
+                   *, area: str = "media") -> int:
     """GETs one stored ciphertext object through CloudFront's `/media/*` behavior
     (api.md: unauthenticated at the CDN layer -- the bytes are useless without the
     master key), the same URL the Android app's "View original" fetches. Streams to
     `dest_path` rather than buffering, since a video original can run to hundreds
     of MB. `byte_range` is an inclusive (first, last) pair sent as a `Range`
-    header (crypto-format.md "Byte-range mapping"). Returns the bytes written."""
+    header (crypto-format.md "Byte-range mapping"). `area="thumbs"` reads a thumbnail
+    (`/thumbs/*`, the derived bucket) instead of an original. Returns the bytes written."""
     headers = {}
     if byte_range is not None:
         headers["Range"] = f"bytes={byte_range[0]}-{byte_range[1]}"
-    req = urllib.request.Request(f"https://{host}/media/{s3_key}", headers=headers, method="GET")
+    req = urllib.request.Request(f"https://{host}/{area}/{s3_key}", headers=headers, method="GET")
     written = 0
     try:
         # Same long inactivity window as put_bytes, for the same reason.
