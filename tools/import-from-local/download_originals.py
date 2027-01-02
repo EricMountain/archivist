@@ -191,28 +191,33 @@ def local_preview(o: Original) -> tuple[Image.Image, str]:
         return _fit(upright), f"{caption}  {upright.width}x{upright.height}"
 
 
-def server_preview(o: Original, master_key: bytes, download_thumb) -> tuple[Image.Image, str]:
-    """(image, caption) for the stored photo, from its thumbnail and never its original:
-    the original's S3 access tier must not be reset just to look at it."""
-    r = o.rendition
-    caption = f"SERVER  {human(r['plainBytes'])}  {r.get('width', '?')}x{r.get('height', '?')}"
-    if r["renditionId"] != o.meta.get("primaryRend"):
-        caption += "  (main version shown)"  # thumbnails are made from the primary rendition
-    sizes = sorted(int(s) for s in o.meta.get("thumbs") or {})
+def stored_thumbnail(photo_id: str, meta: dict, master_key: bytes, download_thumb) -> Image.Image:
+    """The stored photo, from its thumbnail and never its original: the original's S3
+    access tier must not be reset just to look at it."""
+    sizes = sorted(int(s) for s in meta.get("thumbs") or {})
     if not sizes:
         raise ValueError("it has no thumbnail")
     size = next((s for s in sizes if s >= PREVIEW_PX), sizes[-1])
-    entry = o.meta["thumbs"][str(size)]
+    entry = meta["thumbs"][str(size)]
     with tempfile.TemporaryDirectory(prefix="archivist-preview-") as workdir:
         path = os.path.join(workdir, "thumb.enc")
         download_thumb(entry["key"], path)
         with open(path, "rb") as f:
             ciphertext = f.read()
-    dek = cf.unwrap_key(master_key, b64d(o.meta["encDek"]))
+    dek = cf.unwrap_key(master_key, b64d(meta["encDek"]))
     plain = cf.whole_object_decrypt(
-        dek, b64d(entry["iv"]), cf.aad(o.photo_id, cf.object_ref_thumbnail(size)), ciphertext)
+        dek, b64d(entry["iv"]), cf.aad(photo_id, cf.object_ref_thumbnail(size)), ciphertext)
     with Image.open(io.BytesIO(plain)) as im:
-        return _fit(im), caption
+        return _fit(im)
+
+
+def server_preview(o: Original, master_key: bytes, download_thumb) -> tuple[Image.Image, str]:
+    """(image, caption) for the stored photo."""
+    r = o.rendition
+    caption = f"SERVER  {human(r['plainBytes'])}  {r.get('width', '?')}x{r.get('height', '?')}"
+    if r["renditionId"] != o.meta.get("primaryRend"):
+        caption += "  (main version shown)"  # thumbnails are made from the primary rendition
+    return stored_thumbnail(o.photo_id, o.meta, master_key, download_thumb), caption
 
 
 def show_conflict(o: Original, viewer, master_key: bytes, download_thumb) -> None:

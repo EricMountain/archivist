@@ -154,7 +154,14 @@ The output also shows the asset's `thumbs` (still ladder sizes) and `preview` (t
 
 Matches on *any* rendition's filename, not just the primary, so an asset still
 turns up by its RAW sibling's own name. Same auth as the other two scripts, same
-"nothing here is encrypted, no master key needed" as `dedupe_by_filename.py`.
+"nothing here is encrypted, no master key needed" as `dedupe_by_filename.py` —
+unless you pass `--thumbnail`.
+
+**`--thumbnail`** also shows each match's picture under its details. Thumbnails are
+encrypted, so this one needs the recovery code (`ARCHIVIST_RECOVERY_CODE`, or a
+prompt). It shows inline in iTerm2 (under tmux, that needs `allow-passthrough on`);
+in any other terminal, or when the output is piped, it opens in Preview.
+`--viewer inline`/`--viewer open` forces one or the other.
 
 **If you already have a `photoId`** — `dedupe_by_filename.py`'s own report prints
 one for every candidate — `--photo-id` skips straight to `GET /photos/{photoId}`,

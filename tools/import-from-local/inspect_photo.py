@@ -23,6 +23,11 @@ the ordinary `GET /photos`/`GET /photos/{photoId}`/`GET /trash` routes
 docs/design/api.md documents, with the same Cognito sign-in and no master key
 or recovery code (nothing here is encrypted).
 
+**`--thumbnail` is the exception**: it also shows each match's picture, inline in
+the terminal where that's supported (iTerm2, including under tmux with
+`allow-passthrough on`), else in Preview. Thumbnails are end-to-end encrypted, so
+it needs the recovery code: ARCHIVIST_RECOVERY_CODE, or a prompt.
+
 **`--photo-id`/`--path` resolve directly** -- `GET /photos/{photoId}` or
 `GET /photos/by-path` (one DynamoDB read either way, live or trashed) -- instead of
 loading or paging through the library at all. Use `--photo-id` when you already have
@@ -39,18 +44,23 @@ Usage:
         --username someone@example.com --path -1739773001/IMG_1234.jpg
 
     .venv/bin/python3 inspect_photo.py --host photos.example.com \\
-        --username someone@example.com --photo-id 01K5A2QB3HN7WYP2GKD4RVXM8C
+        --username someone@example.com --photo-id 01K5A2QB3HN7WYP2GKD4RVXM8C --thumbnail
 """
 
 from __future__ import annotations
 
 import argparse
+import io
 import posixpath
 import sys
 
 import cli_auth
+import download_originals as dl
 import library_cache
 import library_scan
+from api_client import download_media
+
+THUMBNAIL_COLUMNS = 60
 
 
 def matches(filename: str, candidate: str, contains: bool) -> bool:
@@ -164,6 +174,16 @@ def print_asset(photo_id: str, detail: dict, matched_rendition_ids: set[str]) ->
     for r in detail["renditions"]:
         print(format_rendition(r, r["renditionId"] in matched_rendition_ids))
     print(format_facets(detail.get("facets", [])))
+
+
+def show_thumbnail(photo_id: str, meta: dict, master_key: bytes, download_thumb, viewer) -> None:
+    """A thumbnail that can't be shown is a printed reason, never a failed inspection."""
+    try:
+        buf = io.BytesIO()
+        dl.stored_thumbnail(photo_id, meta, master_key, download_thumb).save(buf, "JPEG", quality=85)
+        viewer.display(buf.getvalue(), THUMBNAIL_COLUMNS)
+    except Exception as e:  # noqa: BLE001
+        print(f"  (no thumbnail shown: {type(e).__name__}: {e})")
 
 
 def refresh_matches(
@@ -286,6 +306,13 @@ def main() -> int:
         "cache has nothing matching at all (e.g. renamed away from this filename); "
         "--refresh-listing/--refresh-cache are for that",
     )
+    parser.add_argument(
+        "--thumbnail",
+        action="store_true",
+        help="also show each matching photo's thumbnail; needs the recovery code to decrypt it "
+        "(ARCHIVIST_RECOVERY_CODE, or a prompt)",
+    )
+    dl.add_viewer_arg(parser)
     args = parser.parse_args()
 
     def progress(msg: str) -> None:
@@ -297,6 +324,20 @@ def main() -> int:
         print(f"error: {e}", file=sys.stderr)
         return 1
 
+    show_asset = print_asset
+    if args.thumbnail:
+        enrollment = dl.unlock(api)
+        if enrollment is None:
+            return 1
+        # Piped output must not get an image escape sequence in the middle of it.
+        mode = "open" if args.viewer == "auto" and not sys.stdout.isatty() else args.viewer
+        viewer = dl.make_viewer(mode)
+
+        def show_asset(photo_id: str, detail: dict, matched_rendition_ids: set[str]) -> None:
+            print_asset(photo_id, detail, matched_rendition_ids)
+            show_thumbnail(photo_id, detail["meta"], enrollment.master_key,
+                           lambda key, dest: download_media(args.host, key, dest, area="thumbs"), viewer)
+
     if args.photo_id:
         progress(f"Fetching {args.photo_id} directly (GET /photos/{{photoId}} -- one read, no listing)...")
         detail = api.get_photo_detail(args.photo_id)
@@ -304,7 +345,7 @@ def main() -> int:
             print(f"\nNo asset with photoId {args.photo_id!r} (wrong id, or purged already).")
             return 0
         print(f"\nAsset {args.photo_id}:")
-        print_asset(args.photo_id, detail, set())
+        show_asset(args.photo_id, detail, set())
         return 0
 
     if args.path:
@@ -321,7 +362,7 @@ def main() -> int:
             )
             return 0
         print(f"\n1 asset matching path {args.path!r}:")
-        print_asset(ptr["photoId"], detail, {ptr["renditionId"]})
+        show_asset(ptr["photoId"], detail, {ptr["renditionId"]})
         return 0
 
     progress("Loading the library (cache by default -- see --refresh-listing/--refresh-cache)...")
@@ -374,7 +415,7 @@ def main() -> int:
     print(f"\n{len(matches_found)} asset(s) matching {args.filename!r}:")
     for photo_id, detail, hit_renditions in sorted(matches_found, key=lambda t: t[1]["meta"].get("takenAt", "")):
         matched_ids = {r["renditionId"] for r in hit_renditions}
-        print_asset(photo_id, detail, matched_ids)
+        show_asset(photo_id, detail, matched_ids)
 
     return 0
 
