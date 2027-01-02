@@ -3,3 +3,4 @@ __pycache__/
 *.pyc
 .cache/
 missing-locations*.jsonl
+generated-notes*.jsonl

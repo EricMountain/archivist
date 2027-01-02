@@ -696,6 +696,46 @@ there yet:
   the Trash, once the download is verified.
 * If several of the photo's versions conflict, add `--path` with the server path to pick one.
 
+## Generating notes from the photos
+
+`generate_notes.py` describes photos that have no note, using a vision model that runs on
+your Mac, and uploads the results as a separate step. It reads a local copy of the
+library, such as the one `download_originals.py` makes. The images stay on your machine.
+
+It needs Apple silicon and, in the venv, one more package. It isn't in `requirements.txt`
+because it is large and only installs there:
+
+```sh
+pip install mlx-vlm==0.8.6
+```
+
+```sh
+# 1. Describe photos into generated-notes.jsonl. Try a few first, then drop --limit.
+caffeinate -i python3 generate_notes.py generate \
+  --host photos.example.com --username someone@example.com \
+  --source-dir /path/to/local/photos --limit 20
+# 2. Read the file through. Edit any "note"; set it to "" to reject it.
+# 3. See what would be uploaded, then add --execute.
+python3 generate_notes.py upload \
+  --host photos.example.com --username someone@example.com
+```
+
+* **Existing notes are never replaced.** Both steps skip a photo that has a note, or had
+  one that was cleared. The upload also tells the server to refuse if a note has appeared
+  since, so one written on the phone in the meantime is kept.
+* **`generate` changes nothing on the server.** It signs in to learn which photos lack a
+  note and to match them to local files by `contentHash`. Videos, and photos with only a
+  RAW version, are skipped.
+* **It can be interrupted.** Each note is saved as it's made, and a re-run skips photos
+  already in the file, rejected ones included. Delete a line to have it described again.
+  At several seconds a photo, a large library takes hours; `caffeinate -i` keeps the Mac
+  awake.
+* **The file holds your notes unencrypted**, readable only by your user. It's
+  git-ignored. `--notes` puts it elsewhere; use a separate file per instance.
+* `--model` picks another mlx-vlm model. The default,
+  `mlx-community/Qwen2.5-VL-7B-Instruct-8bit`, is about 9 GB, downloaded on first use. Its
+  descriptions can be wrong, so read them before uploading.
+
 ## Looking up coordinates
 
 `geocode.py` prints the cities500 entry for a pair of coordinates, using the same

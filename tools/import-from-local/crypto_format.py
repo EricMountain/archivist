@@ -25,6 +25,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import io
+import unicodedata
 from dataclasses import dataclass
 
 import tink
@@ -60,6 +61,10 @@ def object_ref_thumbnail(size: int) -> str:
 
 def object_ref_exif() -> str:
     return "x"
+
+
+def object_ref_note() -> str:
+    return "n"
 
 
 def aad(photo_id: str, object_ref: str) -> bytes:
@@ -214,6 +219,38 @@ def _random_iv() -> bytes:
     import os
 
     return os.urandom(12)
+
+
+# --- Notes (crypto-format.md "Notes") -------------------------------------------
+
+NOTE_BLOCK = 32
+NOTE_MAX_CODE_POINTS = 2_000
+
+
+def pad_note(text: str) -> bytes:
+    """NFC, UTF-8, 0x80, then zeros to a multiple of NOTE_BLOCK."""
+    text = unicodedata.normalize("NFC", text)
+    if not text:
+        raise ValueError("an empty note is never stored")
+    if len(text) > NOTE_MAX_CODE_POINTS:
+        raise ValueError(f"note is longer than {NOTE_MAX_CODE_POINTS} characters")
+    marked = text.encode("utf-8") + b"\x80"
+    return marked + b"\x00" * (-len(marked) % NOTE_BLOCK)
+
+
+def unpad_note(padded: bytes) -> str:
+    marked = padded.rstrip(b"\x00")
+    if not marked.endswith(b"\x80"):
+        raise ValueError("note has no padding marker")
+    return marked[:-1].decode("utf-8")
+
+
+def encrypt_note(dek: bytes, photo_id: str, text: str) -> EncryptedObject:
+    return encrypt_object(dek, aad(photo_id, object_ref_note()), pad_note(text), 0)
+
+
+def decrypt_note(dek: bytes, photo_id: str, iv: bytes, ciphertext: bytes) -> str:
+    return unpad_note(whole_object_decrypt(dek, iv, aad(photo_id, object_ref_note()), ciphertext))
 
 
 # --- Mode B, partial and file-backed reads --------------------------------------
